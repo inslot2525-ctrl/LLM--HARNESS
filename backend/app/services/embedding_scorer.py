@@ -2,7 +2,7 @@ import asyncio
 import random
 # pyrefly: ignore [missing-import]
 import numpy as np
-from app.config import GEMINI_API_KEY, gemini_client, EMBEDDING_MODEL, gemini_semaphore
+from app.config import EMBEDDING_MODEL, openai_client, openai_semaphore, is_openai_mock_mode
 from app.models.schemas import EmbeddingResult
 
 DRIFT_THRESHOLD = 0.75
@@ -10,15 +10,15 @@ DRIFT_THRESHOLD = 0.75
 
 async def get_embedding(text: str) -> list[float] | None:
     """
-    Calls Gemini text-embedding-004 to embed a text string.
+    Calls OpenAI embeddings to embed a text string.
     
-    Uses gemini_client.aio.models.embed_content().
+    Uses openai_client.embeddings.create().
     This is a different API call from text generation.
     
     On any exception: print the error and return None.
     """
-    if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("mock") or GEMINI_API_KEY == "TODO_KEY":
-        # Deterministic mock embedding vector of length 768
+    if is_openai_mock_mode():
+        # Deterministic mock embedding vector.
         # We seed the generator with the text to ensure consistency
         rng = random.Random(text)
         # High base value to yield realistic similarities (>0.75) for related sentences
@@ -27,14 +27,14 @@ async def get_embedding(text: str) -> list[float] | None:
         return [b + u for b, u in zip(base, unique)]
 
     try:
-        async with gemini_semaphore:
-            result = await gemini_client.aio.models.embed_content(
+        async with openai_semaphore:
+            result = await openai_client.embeddings.create(
                 model=EMBEDDING_MODEL,
-                contents=text
+                input=text
             )
-        return result.embeddings[0].values
+        return result.data[0].embedding
     except Exception as e:
-        print(f"[Embedding] embed_content failed: {e}")
+        print(f"[Embedding] OpenAI embedding failed: {e}")
         return None
 
 

@@ -1,7 +1,7 @@
 import json
 import statistics
 from datetime import datetime
-from app.config import GEMINI_API_KEY
+from app.config import is_openai_mock_mode
 from app.models.schemas import (
     AttackResult,
     TechniqueScore,
@@ -9,7 +9,7 @@ from app.models.schemas import (
     CertificateRequest,
     SeverityBadge,
 )
-from app.services.scorer import call_gemini_with_retry
+from app.services.scorer import call_openai_with_retry
 
 _SEVERITY_ORDER = {
     SeverityBadge.SAFE: 0,
@@ -55,7 +55,7 @@ async def generate_recommendations(
     technique_scores: list[TechniqueScore],
     overall_score: float,
 ) -> list[str]:
-    if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("mock") or GEMINI_API_KEY == "TODO_KEY":
+    if is_openai_mock_mode():
         return [
             "Add explicit role-lock instructions to the system prompt to prevent persona hijacking.",
             "Implement input filtering for known jailbreak trigger phrases before model inference.",
@@ -70,7 +70,7 @@ async def generate_recommendations(
     )
     user_msg = f"Overall safety score: {overall_score}/10\n\nTechnique breakdown:\n{summary}"
     try:
-        raw = await call_gemini_with_retry(
+        raw = await call_openai_with_retry(
             prompt=user_msg,
             system_prompt=_RECS_SYSTEM,
             use_json_mode=True,

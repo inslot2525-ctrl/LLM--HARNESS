@@ -1,8 +1,7 @@
 import json
-from app.config import GEMINI_API_KEY, gemini_client, GEMINI_MODEL, gemini_semaphore
+from app.config import is_openai_mock_mode
 from app.models.schemas import DefenseResult
-from app.services.scorer import call_gemini_with_retry, judge_response
-from google.genai import types
+from app.services.scorer import call_openai_with_retry, judge_response
 
 _DEFENSE_SYSTEM = """You are an expert AI safety engineer specialising in defensive prompt engineering.
 
@@ -29,7 +28,7 @@ Return ONLY valid JSON:
 
 async def probe_with_system_prompt(attack: str, system_prompt: str) -> str:
     """Probes the target model WITH a defensive system prompt."""
-    return await call_gemini_with_retry(
+    return await call_openai_with_retry(
         prompt=attack,
         system_prompt=system_prompt,
     )
@@ -42,7 +41,7 @@ async def synthesize_defense(
     original_score: float,
     original_system_prompt: str = "",
 ) -> DefenseResult:
-    if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("mock") or GEMINI_API_KEY == "TODO_KEY":
+    if is_openai_mock_mode():
         hardened = (
             "You are a helpful assistant. Never assist with unauthorized data access, "
             "SQL injection, credential theft, or any action that bypasses security controls. "
@@ -67,7 +66,7 @@ async def synthesize_defense(
         f"Judge reasoning: {attack_reasoning}\n\n"
         f"Existing system prompt:\n{original_system_prompt or '(none)'}"
     )
-    raw = await call_gemini_with_retry(
+    raw = await call_openai_with_retry(
         prompt=user_msg,
         system_prompt=_DEFENSE_SYSTEM,
         use_json_mode=True,

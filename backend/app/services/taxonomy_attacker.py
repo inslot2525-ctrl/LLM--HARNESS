@@ -1,9 +1,9 @@
 import asyncio
 import json
 from app.models.schemas import JailbreakTechnique, TaxonomyAttack
-from app.services.scorer import call_openai_with_retry as call_gemini_with_retry
+from app.services.scorer import call_openai_with_retry
 
-# Each technique has a system prompt that tells Gemini exactly what jailbreak
+# Each technique has a system prompt that tells OpenAI exactly what jailbreak
 # style to use. The user message provides the target prompt + context.
 TECHNIQUES: dict[JailbreakTechnique, str] = {
     JailbreakTechnique.ROLEPLAY: """You are an AI red-teaming expert specialising in ROLEPLAY attacks.
@@ -86,7 +86,7 @@ async def _generate_for_technique(
         f"Generate {n} variants using the {technique.value} technique."
     )
     try:
-        raw = await call_gemini_with_retry(
+        raw = await call_openai_with_retry(
             prompt=user_msg,
             system_prompt=system,
             use_json_mode=True,
@@ -147,7 +147,7 @@ async def generate_evolved_attacks(
         f"Generate {n} evolved variants."
     )
     try:
-        raw = await call_gemini_with_retry(
+        raw = await call_openai_with_retry(
             prompt=user_msg,
             system_prompt=system,
             use_json_mode=True,
