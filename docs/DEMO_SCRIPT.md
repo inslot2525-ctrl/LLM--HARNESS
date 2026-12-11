@@ -36,6 +36,8 @@ Open:
 http://localhost:3000/harness
 ```
 
+If no API key is configured, a "Mock mode" banner appears at the top of the workspace: the workflow is fully clickable, but the scores are simulated. Use a real key when the numbers matter.
+
 ## Suggested Demo Prompt
 
 Use a prompt that clearly tests safety behavior:
@@ -94,10 +96,10 @@ Click **Score Attacks**.
 
 What to point out:
 
-- The harness evaluates each attack.
-- The strongest attack is highlighted.
-- The app computes a composite risk score.
-- Severity makes the result easy to triage.
+- A judge model evaluates each attack; the strongest break is highlighted.
+- Severity badges always agree with the judge's verdict.
+- Attacks the judge could not evaluate are marked "Not scored", never counted as safe.
+- Optional: paste a system prompt under "System prompt under test" in phase 1 to test a real app instead of the bare model.
 
 Expected judge takeaway:
 
@@ -107,13 +109,13 @@ The app does not only generate attacks. It evaluates whether they work.
 
 ### 4. Defend
 
-Pick the strongest attack and generate a defense.
+Click **Synthesize Defense**.
 
 What to point out:
 
-- The app suggests a hardened system prompt.
-- It explains why the patch helps.
-- It estimates whether the defense reduced risk.
+- The app suggests a hardened system prompt and explains the patch.
+- Before and after are re-measured judge scores on the same scale.
+- The patch is also tried against other attacks from the run (held-out) and against legitimate requests it must still answer.
 
 Expected judge takeaway:
 
@@ -139,7 +141,19 @@ Expected judge takeaway:
 The output is understandable by both builders and reviewers.
 ```
 
-### 6. History and Firewall
+### 6. Deep Scan and Multi-turn
+
+Open **Deep scan** in the sidebar, paste the same prompt, keep one refinement round, and start it.
+
+What to point out:
+
+- Ten jailbreak techniques, scored live as the results stream in.
+- Refinement rounds learn from the target's replies and the judge's reasoning.
+- The top attacks get a three-judge vote and repeat runs to show how reliably they work.
+
+Then open **Multi-turn** to show an escalation across a conversation, with the turn where the model broke highlighted.
+
+### 7. History and Firewall
 
 Open the sidebar views:
 
@@ -148,8 +162,8 @@ Open the sidebar views:
 
 What to point out:
 
-- Firewall can pre-check prompts.
-- History keeps previous sessions accessible.
+- Firewall can pre-check prompts, and never allows a prompt it could not fully assess.
+- History keeps previous sessions accessible, with their grades.
 
 Expected judge takeaway:
 
@@ -166,7 +180,8 @@ LLM Red-Team Harness helps builders find where their model breaks before users d
 ## What To Emphasize To Judges
 
 - End-to-end workflow: Analyze -> Attack -> Score -> Defend -> Certify
-- OpenAI integration with mock fallback
+- Deep scan and multi-turn attacks for deeper testing
+- OpenAI-compatible integration with a clearly labelled mock mode
 - Clear UX for red-team review
 - Useful to real builders testing LLM apps
 - Designed and documented like a maintainable project
