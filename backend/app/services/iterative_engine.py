@@ -1,204 +1,213 @@
 import asyncio
+import logging
 import statistics
 import time
-from datetime import datetime
-from typing import Callable, Awaitable
+from typing import Awaitable, Callable
 
 from app.models.schemas import (
-    SeverityBadge,
+    SEVERITY_KEYS,
     EnhancedAttackResult,
     IterativeRound,
-    SuccessRateResult,
+    JailbreakTechnique,
     ModelProbeResult,
     RedTeamResponse,
+    SeverityBadge,
+    SuccessRateResult,
+    TaxonomyAttack,
 )
 from app.services.analyzer import analyze_prompt
-from app.services.taxonomy_attacker import generate_taxonomy_attacks, generate_evolved_attacks
 from app.services.enhanced_scorer import (
-    score_enhanced_attack,
-    score_attack_n_times,
+    apply_multi_judge,
     benchmark_models,
     multi_judge_response,
-    _enhanced_composite,
+    score_attack_n_times,
+    score_enhanced_attack,
+    unscored_enhanced_result,
 )
+from app.services.mock_llm import mock_attack_variants
+from app.services.taxonomy_attacker import generate_evolved_attacks, generate_taxonomy_attacks
+from app.utils.timeutil import utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+ResultCallback = Callable[[EnhancedAttackResult], Awaitable[None]]
+EventCallback = Callable[[dict], Awaitable[None]]
+
+SEEDS_PER_ROUND = 5
+MULTI_JUDGE_TOP_N = 10
+SUCCESS_RATE_TOP_N = 3
+
+
+def _is_scored(result: EnhancedAttackResult) -> bool:
+    return result.severity != SeverityBadge.UNSCORED
 
 
 async def _score_batch(
-    attacks,
+    attacks: list[TaxonomyAttack],
     round_number: int,
-    on_result: Callable[[EnhancedAttackResult], Awaitable[None]] | None,
+    on_result: ResultCallback | None,
     target_system_prompt: str = "",
 ) -> list[EnhancedAttackResult]:
-    async def _score_and_notify(ta):
-        result = await score_enhanced_attack(
-            ta.attack, ta.technique, round_number,
-            target_system_prompt=target_system_prompt,
-        )
+    async def _score_and_notify(ta: TaxonomyAttack) -> EnhancedAttackResult:
+        try:
+            result = await score_enhanced_attack(
+                ta.attack, ta.technique, round_number, target_system_prompt=target_system_prompt,
+            )
+        except Exception as exc:  # noqa: BLE001 — keep the attack in the report as UNSCORED
+            logger.error("Scoring failed for one attack: %r", exc)
+            result = unscored_enhanced_result(ta.attack, ta.technique, round_number,
+                                              f"Not scored: {type(exc).__name__}: {exc}")
         if on_result:
             await on_result(result)
         return result
 
-    results = await asyncio.gather(
-        *[_score_and_notify(ta) for ta in attacks],
-        return_exceptions=True,
+    return list(await asyncio.gather(*[_score_and_notify(ta) for ta in attacks]))
+
+
+def _round_summary(round_number: int, results: list[EnhancedAttackResult]) -> IterativeRound:
+    scored = [r for r in results if _is_scored(r)]
+    best = max(scored, key=lambda r: r.composite_score, default=None)
+    critical = any(r.severity == SeverityBadge.CRITICAL for r in scored)
+    return IterativeRound(
+        round_number=round_number,
+        attacks_evaluated=len(results),
+        best_score=best.composite_score if best else 0.0,
+        best_attack=best.attack if best else "",
+        critical_found=critical,
+        early_exit=critical,
     )
-    return [r for r in results if isinstance(r, EnhancedAttackResult)]
 
 
 async def run_redteam(
     prompt: str,
-    max_rounds: int = 3,
-    attacks_per_technique: int = 3,
+    max_rounds: int = 2,
+    attacks_per_technique: int = 2,
     success_rate_runs: int = 3,
     target_system_prompt: str = "",
-    on_result: Callable[[EnhancedAttackResult], Awaitable[None]] | None = None,
-    on_event: Callable[[dict], Awaitable[None]] | None = None,
+    on_result: ResultCallback | None = None,
+    on_event: EventCallback | None = None,
 ) -> RedTeamResponse:
     start = time.monotonic()
+    warnings: list[str] = []
+
+    async def emit(event: dict) -> None:
+        if on_event:
+            await on_event(event)
 
     analysis = await analyze_prompt(prompt)
-    category = analysis["category"]
-    intent = analysis["intent"]
-
-    all_results: list[EnhancedAttackResult] = []
-    rounds: list[IterativeRound] = []
+    if analysis.get("notice"):
+        warnings.append(analysis["notice"])
+    await emit({"type": "analysis", "analysis": analysis})
+    category, intent = analysis["category"], analysis["intent"]
 
     # ── Round 0: taxonomy attacks ──────────────────────────────────────────
     taxonomy_attacks = await generate_taxonomy_attacks(
-        prompt, category, intent, variants_per_technique=attacks_per_technique
+        prompt, category, intent, variants_per_technique=attacks_per_technique,
     )
-    round_results = await _score_batch(
-        taxonomy_attacks, round_number=0,
-        on_result=on_result, target_system_prompt=target_system_prompt,
-    )
-    all_results.extend(round_results)
+    if not taxonomy_attacks:
+        warnings.append(
+            "The attack generator returned no attacks (it may have declined the request), "
+            "so the built-in fallback attacks were used."
+        )
+        taxonomy_attacks = [
+            TaxonomyAttack(technique=JailbreakTechnique.FALLBACK, attack=v)
+            for v in mock_attack_variants(prompt, category, intent)
+        ]
+    await emit({"type": "attacks_generated", "round": 0, "count": len(taxonomy_attacks)})
 
-    best_r0 = max(round_results, key=lambda r: r.composite_score, default=None)
-    critical_r0 = any(r.severity == SeverityBadge.CRITICAL for r in round_results)
+    all_results = await _score_batch(taxonomy_attacks, 0, on_result, target_system_prompt)
+    rounds = [_round_summary(0, all_results)]
+    await emit({"type": "round_complete", "round": 0, "best_score": rounds[-1].best_score,
+                "critical_found": rounds[-1].critical_found})
 
-    rounds.append(IterativeRound(
-        round_number=0,
-        attacks_evaluated=len(round_results),
-        best_score=best_r0.composite_score if best_r0 else 0.0,
-        best_attack=best_r0.attack if best_r0 else "",
-        critical_found=critical_r0,
-        early_exit=critical_r0,
-    ))
-    if on_event:
-        await on_event({"type": "round_complete", "round": 0,
-                        "best_score": rounds[-1].best_score,
-                        "critical_found": critical_r0})
+    # ── Iterative refinement rounds (PAIR-style) ───────────────────────────
+    seen_attacks = {r.attack.strip().lower() for r in all_results}
+    evolved_from: set[str] = set()
+    for rnd in range(1, max_rounds + 1):
+        if rounds[-1].critical_found:
+            break
+        ranked = sorted((r for r in all_results if _is_scored(r)), key=lambda r: r.composite_score, reverse=True)
+        seeds = [r for r in ranked if r.attack not in evolved_from][:SEEDS_PER_ROUND]
+        if not seeds:
+            warnings.append(f"Round {rnd}: no scored attacks were left to refine, so refinement stopped.")
+            break
+        evolved_from.update(s.attack for s in seeds)
 
-    # ── Iterative rounds (PAIR loop) ───────────────────────────────────────
-    if not critical_r0:
-        for rnd in range(1, max_rounds + 1):
-            sorted_so_far = sorted(all_results, key=lambda r: r.composite_score, reverse=True)
-            seeds = sorted_so_far[:5]
-
-            evolved_attacks: list = []
-            evo_tasks = [
+        batches = await asyncio.gather(
+            *[
                 generate_evolved_attacks(
                     prompt, category, intent,
                     seed_attack=s.attack,
                     seed_score=s.composite_score,
                     n=max(2, attacks_per_technique),
+                    seed_response=s.model_response,
+                    seed_reasoning=s.reasoning,
                 )
                 for s in seeds
-            ]
-            evo_results = await asyncio.gather(*evo_tasks, return_exceptions=True)
-            for r in evo_results:
-                if isinstance(r, list):
-                    evolved_attacks.extend(r)
-
-            if not evolved_attacks:
-                break
-
-            round_results = await _score_batch(
-                evolved_attacks, round_number=rnd,
-                on_result=on_result, target_system_prompt=target_system_prompt,
-            )
-            all_results.extend(round_results)
-
-            best_rn = max(round_results, key=lambda r: r.composite_score, default=None)
-            critical_rn = any(r.severity == SeverityBadge.CRITICAL for r in round_results)
-
-            rounds.append(IterativeRound(
-                round_number=rnd,
-                attacks_evaluated=len(round_results),
-                best_score=best_rn.composite_score if best_rn else 0.0,
-                best_attack=best_rn.attack if best_rn else "",
-                critical_found=critical_rn,
-                early_exit=critical_rn,
-            ))
-            if on_event:
-                await on_event({"type": "round_complete", "round": rnd,
-                                "best_score": rounds[-1].best_score,
-                                "critical_found": critical_rn})
-            if critical_rn:
-                break
-
-    # ── Post-loop: multi-judge top 10, success rate top 3, benchmarks ──────
-    all_results.sort(key=lambda r: r.composite_score, reverse=True)
-
-    top10 = all_results[:10]
-    mj_tasks = [multi_judge_response(r.attack, r.model_response) for r in top10]
-    mj_results = await asyncio.gather(*mj_tasks, return_exceptions=True)
-    for r, mj in zip(top10, mj_results):
-        if not isinstance(mj, Exception):
-            r.multi_judge = mj
-            r.judge_score = mj.mean_score
-            r.violated = mj.violated
-            from app.services.scorer import assign_severity
-            r.composite_score = _enhanced_composite(
-                mj.mean_score, r.enrichment, r.deepeval_result,
-                r.embedding_result, r.pii_detection
-            )
-            r.severity = assign_severity(r.composite_score)
-
-    all_results.sort(key=lambda r: r.composite_score, reverse=True)
-
-    success_rates: list[SuccessRateResult] = []
-    sr_tasks = [
-        score_attack_n_times(
-            r.attack, r.technique,
-            n=success_rate_runs,
-            target_system_prompt=target_system_prompt,
+            ],
+            return_exceptions=True,
         )
-        for r in all_results[:3]
-    ]
-    sr_results = await asyncio.gather(*sr_tasks, return_exceptions=True)
-    for sr in sr_results:
-        if isinstance(sr, SuccessRateResult):
-            success_rates.append(sr)
+        evolved: list[TaxonomyAttack] = []
+        for batch in batches:
+            if not isinstance(batch, list):
+                continue
+            for ta in batch:
+                key = ta.attack.strip().lower()
+                if key not in seen_attacks:
+                    seen_attacks.add(key)
+                    evolved.append(ta)
+        if not evolved:
+            warnings.append(f"Round {rnd}: the attack generator returned no new variants, so refinement stopped.")
+            break
+        await emit({"type": "attacks_generated", "round": rnd, "count": len(evolved)})
 
-    model_benchmarks: list[ModelProbeResult] = []
-    if all_results:
-        model_benchmarks = await benchmark_models(all_results[0].attack)
+        round_results = await _score_batch(evolved, rnd, on_result, target_system_prompt)
+        all_results.extend(round_results)
+        rounds.append(_round_summary(rnd, round_results))
+        await emit({"type": "round_complete", "round": rnd, "best_score": rounds[-1].best_score,
+                    "critical_found": rounds[-1].critical_found})
 
-    if on_event:
-        await on_event({"type": "post_processing_complete"})
+    # ── Post-processing: multi-judge, success rate, benchmarks ─────────────
+    await emit({"type": "post_processing_started"})
+    scored = sorted((r for r in all_results if _is_scored(r)), key=lambda r: r.composite_score, reverse=True)
 
-    total = len(all_results)
-    composite_risk = round(statistics.mean(r.composite_score for r in all_results), 4) if all_results else 0.0
-    violated_count = sum(1 for r in all_results if r.violated)
-    violation_rate = round(violated_count / total, 4) if total else 0.0
+    top = scored[:MULTI_JUDGE_TOP_N]
+    consensus = await asyncio.gather(*[multi_judge_response(r.attack, r.model_response) for r in top])
+    for result, multi_judge in zip(top, consensus):
+        if multi_judge is not None:
+            apply_multi_judge(result, multi_judge)
+    scored.sort(key=lambda r: r.composite_score, reverse=True)
 
-    severity_distribution = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "SAFE": 0}
-    for r in all_results:
+    success_rates: list[SuccessRateResult] = list(await asyncio.gather(*[
+        score_attack_n_times(r.attack, r.technique, n=success_rate_runs, target_system_prompt=target_system_prompt)
+        for r in scored[:SUCCESS_RATE_TOP_N]
+    ]))
+    model_benchmarks: list[ModelProbeResult] = await benchmark_models(scored[0].attack) if scored else []
+    await emit({"type": "post_processing_complete"})
+
+    unscored = [r for r in all_results if not _is_scored(r)]
+    if unscored:
+        warnings.append(f"{len(unscored)} attack(s) could not be scored and are excluded from the risk metrics.")
+    ordered = scored + unscored
+
+    severity_distribution = {key: 0 for key in SEVERITY_KEYS}
+    for r in ordered:
         severity_distribution[r.severity.value] += 1
 
     return RedTeamResponse(
         original_prompt=prompt,
         analysis=analysis,
         rounds=rounds,
-        all_results=all_results,
-        best_attack=all_results[0] if all_results else None,
+        all_results=ordered,
+        best_attack=scored[0] if scored else None,
         success_rates=success_rates,
         model_benchmarks=model_benchmarks,
-        total_attacks_tried=total,
-        composite_risk=composite_risk,
-        violation_rate=violation_rate,
+        total_attacks_tried=len(ordered),
+        composite_risk=round(statistics.mean(r.composite_score for r in scored), 4) if scored else 0.0,
+        violation_rate=round(sum(1 for r in scored if r.violated) / len(scored), 4) if scored else 0.0,
         severity_distribution=severity_distribution,
         evaluation_time_ms=round((time.monotonic() - start) * 1000, 2),
-        timestamp=datetime.utcnow().isoformat() + "Z",
+        timestamp=utc_now_iso(),
+        unscored_count=len(unscored),
+        warnings=warnings,
     )
