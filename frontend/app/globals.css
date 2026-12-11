@@ -310,6 +310,8 @@ body {
 .sev-low      { color: var(--color-ash); border: 1px solid rgba(189,189,189,0.25); }
 /* SAFE → Lichen */
 .sev-safe     { color: var(--color-lichen); border: var(--border-lichen); }
+/* UNSCORED → muted, dashed: the judge could not evaluate it */
+.sev-unscored { color: var(--color-smoke); border: 1px dashed rgba(154,154,154,0.45); }
 
 /* ── Textarea / Input ────────────────────────────────── */
 .dala-textarea {
@@ -384,6 +386,53 @@ body {
   text-transform: uppercase;
   color: var(--color-lichen);
 }
+.tag-unscored {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-smoke);
+}
+.tag-technique {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-ash);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+/* ── Notices (fallbacks, mock mode, warnings) ────────── */
+.notice {
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255,184,41,0.28);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-amber-spark);
+}
+.notice-muted {
+  border-color: rgba(255,255,255,0.1);
+  color: var(--color-smoke);
+}
+
+/* ── Compact inputs ──────────────────────────────────── */
+.dala-input {
+  background: transparent;
+  border: var(--border-hairline);
+  border-radius: 12px;
+  color: var(--color-bone);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 8px 12px;
+  outline: none;
+  transition: border-color 160ms ease;
+}
+.dala-input:focus { border-color: rgba(249,115,22,0.5); }
 
 /* ── Loading spinner ─────────────────────────────────── */
 @keyframes spin {
@@ -588,6 +637,8 @@ body {
 }
 .btn:hover { transform: translateY(-1.5px); }
 .btn:active { transform: translateY(0); transition-duration: 80ms; }
+.btn:disabled,
+.btn:disabled:hover { opacity: 0.45; cursor: default; transform: none; box-shadow: none; }
 .btn-primary:hover { box-shadow: 0 10px 30px -10px var(--brand); }
 .btn-primary   { background: var(--brand); color: #fff; }
 .btn-primary:hover { background: var(--brand-strong); }

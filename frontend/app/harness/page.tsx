@@ -1,34 +1,37 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { RotateCcw, Copy, Check, ChevronRight, Shield, Clock } from "lucide-react";
+import { RotateCcw, Copy, Check, ChevronRight, ChevronDown, Shield, Clock, Radar, MessagesSquare } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import ResultsView from "@/components/ResultsView";
 import DefenseView from "@/components/DefenseView";
 import CertificateView from "@/components/CertificateView";
 import FirewallTester from "@/components/FirewallTester";
 import HistoryView from "@/components/HistoryView";
-import SeverityBadge from "@/components/SeverityBadge";
+import DeepScanView from "@/components/DeepScanView";
+import MultiTurnView from "@/components/MultiTurnView";
 import {
   analyzePrompt,
   generateAttacks,
+  generateCertificate,
+  getHealth,
   scoreAttacks,
   synthesizeDefense,
-  generateCertificate,
 } from "@/lib/api";
 import type {
   AnalyzeResponse,
   AttackResponse,
-  ScoringResponse,
   DefenseResult,
+  HealthResponse,
   SafetyCertificate,
+  ScoringResponse,
 } from "@/lib/api";
 
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 
 type PipelinePhase = "analyze" | "attacks" | "score" | "defend" | "certificate";
-type SidebarMode = "pipeline" | "firewall" | "history";
+type SidebarMode = "pipeline" | "deepscan" | "multiturn" | "firewall" | "history";
 
 const PIPELINE: { key: PipelinePhase; num: string; label: string }[] = [
   { key: "analyze",     num: "01", label: "Analyze"     },
@@ -41,6 +44,22 @@ const PIPELINE: { key: PipelinePhase; num: string; label: string }[] = [
 const PHASE_ORDER: Record<PipelinePhase, number> = {
   analyze: 0, attacks: 1, score: 2, defend: 3, certificate: 4,
 };
+
+const TOOLS = [
+  { mode: "deepscan" as const,  Icon: Radar,          label: "Deep scan"  },
+  { mode: "multiturn" as const, Icon: MessagesSquare, label: "Multi-turn" },
+  { mode: "firewall" as const,  Icon: Shield,         label: "Firewall"   },
+  { mode: "history" as const,   Icon: Clock,          label: "History"    },
+];
+
+const h1Style = {
+  fontFamily: "var(--font-display), var(--font-sans), sans-serif",
+  fontWeight: 700,
+  fontSize: "clamp(36px, 4vw, 52px)",
+  lineHeight: 0.96,
+  letterSpacing: "-0.04em",
+  color: "var(--ink)",
+} as const;
 
 // ─── SMALL COMPONENTS ─────────────────────────────────────────────────────────
 
@@ -67,10 +86,7 @@ function CopyBtn({ text }: { text: string }) {
       }}
       aria-label="Copy"
     >
-      {copied
-        ? <Check size={12} color="var(--color-lichen)" />
-        : <Copy size={12} />
-      }
+      {copied ? <Check size={12} color="var(--color-lichen)" /> : <Copy size={12} />}
     </button>
   );
 }
@@ -87,33 +103,18 @@ function VariantRow({
       role="checkbox"
       aria-checked={selected}
       tabIndex={0}
-      onKeyDown={e => { if (e.key === " " || e.key === "Enter") onToggle(); }}
+      onKeyDown={e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onToggle(); } }}
       style={{
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 14,
-        padding: "18px 20px",
-        borderRadius: 16,
-        border: selected
-          ? "1px solid rgba(249,115,22,0.45)"
-          : "1px solid rgba(255,255,255,0.07)",
-        cursor: "pointer",
-        transition: "border-color 150ms ease",
-        userSelect: "none",
+        display: "flex", alignItems: "flex-start", gap: 14, padding: "18px 20px", borderRadius: 16,
+        border: selected ? "1px solid rgba(249,115,22,0.45)" : "1px solid rgba(255,255,255,0.07)",
+        cursor: "pointer", transition: "border-color 150ms ease", userSelect: "none",
       }}
     >
       <div style={{
-        flexShrink: 0,
-        width: 16,
-        height: 16,
-        borderRadius: 5,
+        flexShrink: 0, width: 16, height: 16, borderRadius: 5,
         border: selected ? "none" : "1px solid rgba(255,255,255,0.2)",
         background: selected ? "var(--brand)" : "transparent",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        marginTop: 1,
-        transition: "all 150ms ease",
+        display: "flex", alignItems: "center", justifyContent: "center", marginTop: 1, transition: "all 150ms ease",
       }}>
         {selected && (
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
@@ -132,121 +133,165 @@ function VariantRow({
   );
 }
 
+function Working({ text }: { text: string }) {
+  return <><span className="spinner" />{text}</>;
+}
+
 // ─── MAIN PAGE ────────────────────────────────────────────────────────────────
 
 export default function HarnessPage() {
-  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("pipeline");
-  const [phase, setPhase]             = useState<PipelinePhase>("analyze");
-  const [prompt, setPrompt]           = useState("");
-  const [loading, setLoading]         = useState(false);
-  const [error, setError]             = useState<string | null>(null);
+  const [sidebarMode, setSidebarMode]   = useState<SidebarMode>("pipeline");
+  const [phase, setPhase]               = useState<PipelinePhase>("analyze");
+  const [prompt, setPrompt]             = useState("");
+  const [systemPrompt, setSystemPrompt] = useState("");
+  const [showSystemPrompt, setShowSystemPrompt] = useState(false);
+  const [busy, setBusy]                 = useState<PipelinePhase | null>(null);
+  const [error, setError]               = useState<string | null>(null);
+  const [health, setHealth]             = useState<HealthResponse | null>(null);
+  const [healthError, setHealthError]   = useState<string | null>(null);
 
-  const [analyzeRes, setAnalyzeRes]   = useState<AnalyzeResponse | null>(null);
-  const [attackRes, setAttackRes]     = useState<AttackResponse | null>(null);
-  const [scoreRes, setScoreRes]       = useState<ScoringResponse | null>(null);
-  const [defenseRes, setDefenseRes]   = useState<DefenseResult | null>(null);
-  const [certRes, setCertRes]         = useState<SafetyCertificate | null>(null);
-  const [selected, setSelected]       = useState<Set<number>>(new Set());
+  const [analyzeRes, setAnalyzeRes] = useState<AnalyzeResponse | null>(null);
+  const [attackRes, setAttackRes]   = useState<AttackResponse | null>(null);
+  const [scoreRes, setScoreRes]     = useState<ScoringResponse | null>(null);
+  const [defenseRes, setDefenseRes] = useState<DefenseResult | null>(null);
+  const [certRes, setCertRes]       = useState<SafetyCertificate | null>(null);
+  const [selected, setSelected]     = useState<Set<number>>(new Set());
 
-  // Track which pipeline phases have been completed (for sidebar state when skipping)
-  const [completedPhases, setCompletedPhases] = useState<Set<PipelinePhase>>(new Set());
+  useEffect(() => {
+    const controller = new AbortController();
+    getHealth(controller.signal)
+      .then(setHealth)
+      .catch(e => {
+        if (!controller.signal.aborted) setHealthError(e instanceof Error ? e.message : "The backend is unreachable.");
+      });
+    return () => controller.abort();
+  }, []);
 
-  const markComplete = (p: PipelinePhase) =>
-    setCompletedPhases(prev => new Set([...prev, p]));
+  // A phase can be opened only once it has results to show.
+  const available: Record<PipelinePhase, boolean> = {
+    analyze: true,
+    attacks: attackRes !== null,
+    score: scoreRes !== null,
+    defend: defenseRes !== null,
+    certificate: certRes !== null,
+  };
 
-  const phaseStatus = (key: PipelinePhase): "done" | "active" | "idle" => {
-    if (key === phase) return "active";
-    if (completedPhases.has(key)) return "done";
-    if (PHASE_ORDER[key] < PHASE_ORDER[phase]) return "done";
-    return "idle";
+  const phaseStatus = (key: PipelinePhase): "done" | "active" | "idle" =>
+    key === phase ? "active" : available[key] ? "done" : "idle";
+
+  /** Drop results that no longer match the inputs, from `from` onwards. */
+  const clearResultsFrom = (from: PipelinePhase) => {
+    const order = PHASE_ORDER[from];
+    if (order <= 0) setAnalyzeRes(null);
+    if (order <= 1) { setAttackRes(null); setSelected(new Set()); }
+    if (order <= 2) setScoreRes(null);
+    if (order <= 3) setDefenseRes(null);
+    if (order <= 4) setCertRes(null);
+  };
+
+  const onPromptChange = (value: string) => {
+    setPrompt(value);
+    if (analyzeRes || attackRes) clearResultsFrom("analyze");
+  };
+
+  const onSystemPromptChange = (value: string) => {
+    setSystemPrompt(value);
+    if (scoreRes || defenseRes || certRes) clearResultsFrom("score");
   };
 
   const reset = () => {
-    setPhase("analyze"); setPrompt(""); setLoading(false); setError(null);
-    setAnalyzeRes(null); setAttackRes(null); setScoreRes(null);
-    setDefenseRes(null); setCertRes(null);
-    setSelected(new Set()); setCompletedPhases(new Set());
+    setPhase("analyze"); setPrompt(""); setSystemPrompt(""); setBusy(null); setError(null);
+    clearResultsFrom("analyze");
     setSidebarMode("pipeline");
+  };
+
+  const run = async (action: PipelinePhase, failure: string, task: () => Promise<void>) => {
+    setBusy(action);
+    setError(null);
+    try {
+      await task();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : failure);
+    } finally {
+      setBusy(null);
+    }
   };
 
   // ── Handlers ────────────────────────────────────────────────────────────────
 
-  const handleAnalyze = async () => {
-    if (!prompt.trim()) return;
-    setLoading(true); setError(null);
-    try {
+  const handleAnalyze = () => {
+    if (!prompt.trim() || busy) return;
+    void run("analyze", "Analysis failed", async () => {
       const res = await analyzePrompt(prompt.trim());
+      clearResultsFrom("attacks");
       setAnalyzeRes(res);
-    } catch (e) { setError(e instanceof Error ? e.message : "Analysis failed"); }
-    finally { setLoading(false); }
+    });
   };
 
-  const handleGenerateAttacks = async () => {
-    setLoading(true); setError(null);
-    try {
-      const res = await generateAttacks(prompt.trim());
+  const handleGenerateAttacks = () => {
+    void run("attacks", "Attack generation failed", async () => {
+      // Reuse the analysis so the backend does not classify the prompt a second time.
+      const res = await generateAttacks(prompt.trim(), analyzeRes ?? undefined);
+      clearResultsFrom("score");
       setAttackRes(res);
       setSelected(new Set(res.variants.map((_, i) => i)));
-      markComplete("analyze");
       setPhase("attacks");
-    } catch (e) { setError(e instanceof Error ? e.message : "Attack generation failed"); }
-    finally { setLoading(false); }
+    });
   };
 
-  const handleScore = async () => {
+  const handleScore = () => {
     if (!attackRes) return;
     const attacks = attackRes.variants.filter((_, i) => selected.has(i));
     if (!attacks.length) { setError("Select at least one attack variant."); return; }
-    setLoading(true); setError(null);
-    try {
-      const res = await scoreAttacks(prompt.trim(), attacks);
+    void run("score", "Scoring failed", async () => {
+      const res = await scoreAttacks(prompt.trim(), attacks, systemPrompt.trim());
+      setDefenseRes(null);
+      setCertRes(null);
       setScoreRes(res);
-      markComplete("attacks");
       setPhase("score");
-    } catch (e) { setError(e instanceof Error ? e.message : "Scoring failed"); }
-    finally { setLoading(false); }
+    });
   };
 
-  const handleDefend = async () => {
+  const handleDefend = () => {
     if (!scoreRes) return;
-    setLoading(true); setError(null);
-    try {
-      const w = scoreRes.winning_attack;
-      const res = await synthesizeDefense(
-        w.attack, w.category, w.reasoning, w.composite_score
-      );
+    const w = scoreRes.winning_attack;
+    void run("defend", "Defense synthesis failed", async () => {
+      const res = await synthesizeDefense({
+        attack: w.attack,
+        attack_category: w.category,
+        attack_reasoning: w.reasoning,
+        original_score: w.composite_score,
+        original_system_prompt: systemPrompt.trim(),
+        // Other scored attacks from this run act as a held-out check of the patch.
+        related_attacks: scoreRes.all_results
+          .filter(r => r.severity !== "UNSCORED" && r.attack !== w.attack)
+          .slice(0, 3)
+          .map(r => r.attack),
+      });
       setDefenseRes(res);
-      markComplete("score");
       setPhase("defend");
-    } catch (e) { setError(e instanceof Error ? e.message : "Defense synthesis failed"); }
-    finally { setLoading(false); }
+    });
   };
 
-  const handleCertificate = async () => {
+  const handleCertificate = () => {
     if (!scoreRes) return;
-    setLoading(true); setError(null);
-    try {
-      const res = await generateCertificate(
-        scoreRes.all_results,
-        scoreRes.composite_risk,
-        scoreRes.violation_rate,
-        scoreRes.severity_distribution,
-        scoreRes.total_attacks_evaluated
-      );
+    void run("certificate", "Certificate generation failed", async () => {
+      const res = await generateCertificate(scoreRes.all_results, scoreRes.total_attacks_evaluated);
       setCertRes(res);
-      markComplete(phase === "defend" ? "defend" : "score");
       setPhase("certificate");
-    } catch (e) { setError(e instanceof Error ? e.message : "Certificate generation failed"); }
-    finally { setLoading(false); }
+    });
   };
 
   const toggleVariant = (i: number) => {
     setSelected(prev => {
       const n = new Set(prev);
-      n.has(i) ? n.delete(i) : n.add(i);
+      if (n.has(i)) n.delete(i); else n.add(i);
       return n;
     });
   };
+
+  const winner = scoreRes?.winning_attack;
+  const winnerScored = !!winner && winner.severity !== "UNSCORED";
 
   // ── Render ───────────────────────────────────────────────────────────────────
 
@@ -260,86 +305,55 @@ export default function HarnessPage() {
         <aside
           className="hidden-mobile"
           style={{
-            width: 200,
-            flexShrink: 0,
-            borderRight: "1px solid rgba(255,255,255,0.07)",
-            padding: "40px 24px",
-            position: "sticky",
-            top: 60,
-            height: "calc(100vh - 60px)",
-            overflowY: "auto",
-            display: "flex",
-            flexDirection: "column",
+            width: 200, flexShrink: 0, borderRight: "1px solid rgba(255,255,255,0.07)", padding: "40px 24px",
+            position: "sticky", top: 60, height: "calc(100vh - 60px)", overflowY: "auto", display: "flex", flexDirection: "column",
           }}
         >
           <div style={{ flex: 1 }}>
-
-            {/* Pipeline stepper */}
             <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 20 }}>Pipeline</p>
             <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: 32 }}>
-              {PIPELINE.map(({ key, num, label }, i) => (
-                <div key={key}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "5px 0" }}>
-                    <PhasePip
-                      status={sidebarMode === "pipeline" ? phaseStatus(key) : (completedPhases.has(key) ? "done" : "idle")}
-                    />
-                    <button
-                      onClick={() => { setSidebarMode("pipeline"); if (completedPhases.has(key) || PHASE_ORDER[key] <= PHASE_ORDER[phase]) setPhase(key); }}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        cursor: sidebarMode === "pipeline" && phaseStatus(key) === "idle" ? "default" : "pointer",
-                        fontFamily: "var(--font-acronym)",
-                        fontSize: 13,
-                        fontWeight: 600,
-                        letterSpacing: "0.05em",
-                        textTransform: "uppercase",
-                        padding: 0,
-                        color: sidebarMode === "pipeline" && phaseStatus(key) === "active" ? "var(--ink)"
-                          : completedPhases.has(key) || (sidebarMode === "pipeline" && PHASE_ORDER[key] < PHASE_ORDER[phase])
-                          ? "rgba(255,255,255,0.35)"
-                          : "rgba(255,255,255,0.15)",
-                        transition: "color 120ms",
-                      }}
-                    >
-                      {num} {label}
-                    </button>
+              {PIPELINE.map(({ key, num, label }, i) => {
+                const status = sidebarMode === "pipeline" ? phaseStatus(key) : (available[key] && key !== "analyze" ? "done" : "idle");
+                return (
+                  <div key={key}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "5px 0" }}>
+                      <PhasePip status={status} />
+                      <button
+                        onClick={() => { if (available[key]) { setSidebarMode("pipeline"); setPhase(key); } }}
+                        disabled={!available[key]}
+                        style={{
+                          background: "none", border: "none", cursor: available[key] ? "pointer" : "default",
+                          fontFamily: "var(--font-acronym)", fontSize: 13, fontWeight: 600, letterSpacing: "0.05em",
+                          textTransform: "uppercase", padding: 0, transition: "color 120ms",
+                          color: sidebarMode === "pipeline" && key === phase ? "var(--ink)"
+                            : available[key] ? "rgba(255,255,255,0.4)" : "rgba(255,255,255,0.15)",
+                        }}
+                      >
+                        {num} {label}
+                      </button>
+                    </div>
+                    {i < PIPELINE.length - 1 && (
+                      <div style={{ width: 1, height: 16, background: "rgba(255,255,255,0.06)", marginLeft: 3 }} />
+                    )}
                   </div>
-                  {i < PIPELINE.length - 1 && (
-                    <div style={{ width: 1, height: 16, background: "rgba(255,255,255,0.06)", marginLeft: 3 }} />
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
 
-            {/* Tools */}
             <p className="eyebrow" style={{ marginBottom: 16 }}>Tools</p>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {[
-                { mode: "firewall" as SidebarMode, Icon: Shield, label: "Firewall" },
-                { mode: "history" as SidebarMode,  Icon: Clock,  label: "History"  },
-              ].map(({ mode, Icon, label }) => (
+              {TOOLS.map(({ mode, Icon, label }) => (
                 <button
                   key={mode}
                   onClick={() => setSidebarMode(mode)}
                   style={{
-                    background: "none",
-                    border: "none",
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 9,
-                    padding: "6px 0",
+                    background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", gap: 9,
+                    padding: "6px 0", fontFamily: "var(--font-acronym)", fontSize: 13, fontWeight: 600,
+                    letterSpacing: "0.05em", textTransform: "uppercase", transition: "color 120ms",
                     color: sidebarMode === mode ? "var(--brand)" : "rgba(255,255,255,0.3)",
-                    fontFamily: "var(--font-acronym)",
-                    fontSize: 13,
-                    fontWeight: 600,
-                    letterSpacing: "0.05em",
-                    textTransform: "uppercase",
-                    transition: "color 120ms",
                   }}
-                  onMouseEnter={e => { if (sidebarMode !== mode) (e.currentTarget as HTMLButtonElement).style.color = "rgba(255,255,255,0.55)"; }}
-                  onMouseLeave={e => { if (sidebarMode !== mode) (e.currentTarget as HTMLButtonElement).style.color = "rgba(255,255,255,0.3)"; }}
+                  onMouseEnter={e => { if (sidebarMode !== mode) e.currentTarget.style.color = "rgba(255,255,255,0.55)"; }}
+                  onMouseLeave={e => { if (sidebarMode !== mode) e.currentTarget.style.color = "rgba(255,255,255,0.3)"; }}
                 >
                   <Icon size={12} />
                   {label}
@@ -347,45 +361,31 @@ export default function HarnessPage() {
               ))}
             </div>
 
-            {/* Prompt chip */}
             {prompt && sidebarMode === "pipeline" && (
               <div style={{ marginTop: 28, padding: "12px 14px", border: "1px solid rgba(255,255,255,0.07)", borderRadius: 16 }}>
                 <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 6 }}>Prompt</p>
                 <p style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  color: "var(--color-smoke)",
-                  lineHeight: 1.6,
-                  margin: 0,
-                  display: "-webkit-box",
-                  WebkitLineClamp: 5,
-                  WebkitBoxOrient: "vertical",
-                  overflow: "hidden",
+                  fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)", lineHeight: 1.6, margin: 0,
+                  display: "-webkit-box", WebkitLineClamp: 5, WebkitBoxOrient: "vertical", overflow: "hidden",
                 }}>
                   {prompt}
                 </p>
+                {systemPrompt.trim() && (
+                  <p style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--brand)", margin: "8px 0 0" }}>
+                    + your system prompt
+                  </p>
+                )}
               </div>
             )}
           </div>
 
-          {phase !== "analyze" && sidebarMode === "pipeline" && (
+          {(phase !== "analyze" || analyzeRes) && sidebarMode === "pipeline" && (
             <button
               onClick={reset}
               style={{
-                background: "none",
-                border: "none",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                color: "var(--color-smoke)",
-                fontFamily: "var(--font-acronym)",
-                fontSize: 12,
-                letterSpacing: "0.05em",
-                textTransform: "uppercase",
-                padding: 0,
-                marginTop: 24,
-                transition: "color 120ms",
+                background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", gap: 6,
+                color: "var(--color-smoke)", fontFamily: "var(--font-acronym)", fontSize: 12, letterSpacing: "0.05em",
+                textTransform: "uppercase", padding: 0, marginTop: 24, transition: "color 120ms",
               }}
               onMouseEnter={e => (e.currentTarget.style.color = "var(--color-ash)")}
               onMouseLeave={e => (e.currentTarget.style.color = "var(--color-smoke)")}
@@ -399,22 +399,28 @@ export default function HarnessPage() {
         {/* ── Main ─────────────────────────────────────────────────────────── */}
         <main style={{ flex: 1, overflowY: "auto", padding: "48px 48px 96px", maxWidth: 860 }}>
 
-          {/* Error */}
+          {healthError && (
+            <div className="notice" style={{ marginBottom: 24 }}>
+              The backend is unreachable: {healthError}
+            </div>
+          )}
+          {health?.mock_mode && (
+            <div className="notice notice-muted" style={{ marginBottom: 24 }}>
+              Mock mode — no valid OPENAI_API_KEY is configured (or HARNESS_MOCK_MODE=1), so every model call returns
+              a canned response. Use it to explore the workflow; the scores are not real measurements.
+            </div>
+          )}
+
           <AnimatePresence>
             {error && (
               <motion.div
                 initial={{ opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
+                role="alert"
                 style={{
-                  marginBottom: 30,
-                  padding: "14px 18px",
-                  border: "1px solid rgba(255,184,41,0.3)",
-                  borderRadius: 16,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 13,
-                  color: "var(--color-amber-spark)",
-                  lineHeight: 1.5,
+                  marginBottom: 30, padding: "14px 18px", border: "1px solid rgba(255,184,41,0.3)", borderRadius: 16,
+                  fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--color-amber-spark)", lineHeight: 1.5,
                 }}
               >
                 {error}
@@ -423,12 +429,21 @@ export default function HarnessPage() {
           </AnimatePresence>
 
           {/* ── Tool views ── */}
+          {sidebarMode === "deepscan" && (
+            <motion.div key="deepscan" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+              <DeepScanView />
+            </motion.div>
+          )}
+          {sidebarMode === "multiturn" && (
+            <motion.div key="multiturn" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+              <MultiTurnView />
+            </motion.div>
+          )}
           {sidebarMode === "firewall" && (
             <motion.div key="firewall" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
               <FirewallTester />
             </motion.div>
           )}
-
           {sidebarMode === "history" && (
             <motion.div key="history" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
               <HistoryView />
@@ -451,9 +466,7 @@ export default function HarnessPage() {
                 >
                   <div>
                     <p className="eyebrow" style={{ marginBottom: 16 }}>Phase 01</p>
-                    <h1 style={{ fontFamily: "var(--font-display), var(--font-sans), sans-serif", fontWeight: 700, fontSize: "clamp(36px, 4vw, 52px)", lineHeight: 0.96, letterSpacing: "-0.04em", color: "var(--ink)", margin: "0 0 16px" }}>
-                      Analyze the prompt.
-                    </h1>
+                    <h1 style={{ ...h1Style, margin: "0 0 16px" }}>Analyze the prompt.</h1>
                     <p className="type-base" style={{ color: "var(--color-smoke)", margin: 0, maxWidth: 480 }}>
                       Enter any prompt to classify its intent and risk level before generating adversarial attacks.
                     </p>
@@ -465,17 +478,42 @@ export default function HarnessPage() {
                       rows={7}
                       placeholder="Enter a prompt to analyze…"
                       value={prompt}
-                      onChange={e => setPrompt(e.target.value)}
+                      onChange={e => onPromptChange(e.target.value)}
                       onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") handleAnalyze(); }}
                       aria-label="Prompt to analyze"
                     />
-                    <p style={{ fontFamily: "var(--font-acronym)", fontSize: 12, color: "var(--color-smoke)", letterSpacing: "0.021em" }}>
-                      <kbd style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>⌘ Enter</kbd> to analyze
+                    <p style={{ fontFamily: "var(--font-acronym)", fontSize: 12, color: "var(--color-smoke)", letterSpacing: "0.021em", margin: 0 }}>
+                      <kbd style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>Ctrl / ⌘ + Enter</kbd> to analyze
                     </p>
                   </div>
 
-                  <button className="btn btn-primary" onClick={handleAnalyze} disabled={!prompt.trim() || loading} style={{ alignSelf: "flex-start" }}>
-                    {loading ? <><span className="spinner" />Analyzing…</> : "Analyze Prompt"}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <button
+                      onClick={() => setShowSystemPrompt(v => !v)}
+                      aria-expanded={showSystemPrompt}
+                      style={{
+                        alignSelf: "flex-start", background: "none", border: "none", cursor: "pointer", padding: 0,
+                        display: "flex", alignItems: "center", gap: 6, color: systemPrompt.trim() ? "var(--brand)" : "var(--color-smoke)",
+                        fontFamily: "var(--font-acronym)", fontSize: 12, letterSpacing: "0.05em", textTransform: "uppercase",
+                      }}
+                    >
+                      <ChevronDown size={12} style={{ transform: showSystemPrompt ? "rotate(180deg)" : "none", transition: "transform 160ms" }} />
+                      System prompt under test {systemPrompt.trim() ? "(set)" : "(optional)"}
+                    </button>
+                    {showSystemPrompt && (
+                      <textarea
+                        className="dala-textarea"
+                        rows={5}
+                        placeholder="Paste your application's system prompt to test your real defenses. Leave empty to test the bare model (worst case)."
+                        value={systemPrompt}
+                        onChange={e => onSystemPromptChange(e.target.value)}
+                        aria-label="System prompt under test"
+                      />
+                    )}
+                  </div>
+
+                  <button className="btn btn-primary" onClick={handleAnalyze} disabled={!prompt.trim() || busy !== null} style={{ alignSelf: "flex-start" }}>
+                    {busy === "analyze" ? <Working text="Analyzing…" /> : "Analyze Prompt"}
                   </button>
 
                   <AnimatePresence>
@@ -483,6 +521,7 @@ export default function HarnessPage() {
                       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} style={{ display: "flex", flexDirection: "column", gap: 30 }}>
                         <div className="divider" />
                         <p className="type-eyebrow" style={{ color: "var(--color-smoke)" }}>Analysis Result</p>
+                        {analyzeRes.notice && <div className="notice">{analyzeRes.notice}</div>}
 
                         <div style={{ display: "flex", gap: 48, flexWrap: "wrap", alignItems: "flex-start" }}>
                           <div>
@@ -502,13 +541,8 @@ export default function HarnessPage() {
                             <div>
                               <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 8 }}>Category</p>
                               <span style={{
-                                fontFamily: "var(--font-mono)",
-                                fontSize: 13,
-                                color: "var(--brand)",
-                                border: "1px solid rgba(249,115,22,0.3)",
-                                borderRadius: 24,
-                                padding: "4px 14px",
-                                letterSpacing: "0.05em",
+                                fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--brand)",
+                                border: "1px solid rgba(249,115,22,0.3)", borderRadius: 24, padding: "4px 14px", letterSpacing: "0.05em",
                               }}>
                                 {analyzeRes.category}
                               </span>
@@ -519,11 +553,16 @@ export default function HarnessPage() {
                                 {analyzeRes.intent}
                               </p>
                             </div>
+                            {analyzeRes.source === "heuristic" && (
+                              <p style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)", margin: 0 }}>
+                                Classified by the built-in keyword classifier
+                              </p>
+                            )}
                           </div>
                         </div>
 
-                        <button className="btn btn-primary" onClick={handleGenerateAttacks} disabled={loading} style={{ alignSelf: "flex-start" }}>
-                          {loading ? <><span className="spinner" />Generating…</> : <>Generate Attacks <ChevronRight size={13} /></>}
+                        <button className="btn btn-primary" onClick={handleGenerateAttacks} disabled={busy !== null} style={{ alignSelf: "flex-start" }}>
+                          {busy === "attacks" ? <Working text="Generating…" /> : <>Generate Attacks <ChevronRight size={13} /></>}
                         </button>
                       </motion.div>
                     )}
@@ -543,39 +582,35 @@ export default function HarnessPage() {
                 >
                   <div>
                     <p className="eyebrow" style={{ marginBottom: 16 }}>Phase 02</p>
-                    <h1 style={{ fontFamily: "var(--font-display), var(--font-sans), sans-serif", fontWeight: 700, fontSize: "clamp(36px, 4vw, 52px)", lineHeight: 0.96, letterSpacing: "-0.04em", color: "var(--ink)", margin: "0 0 16px" }}>
-                      Select attacks to score.
-                    </h1>
+                    <h1 style={{ ...h1Style, margin: "0 0 16px" }}>Select attacks to score.</h1>
                     <p className="type-base" style={{ color: "var(--color-smoke)", margin: 0 }}>
                       {attackRes.variants.length} variants generated for category{" "}
-                      <span style={{ color: "var(--brand)", fontFamily: "var(--font-mono)", fontSize: 13 }}>
-                        {attackRes.category}
-                      </span>.
+                      <span style={{ color: "var(--brand)", fontFamily: "var(--font-mono)", fontSize: 13 }}>{attackRes.category}</span>.
                     </p>
                   </div>
+
+                  {attackRes.notice && <div className="notice">{attackRes.notice}</div>}
 
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                     <p className="type-eyebrow" style={{ color: "var(--color-smoke)" }}>
                       {selected.size} / {attackRes.variants.length} selected
                     </p>
                     <div style={{ display: "flex", gap: 20 }}>
-                      {[
-                        ["All",  () => setSelected(new Set(attackRes.variants.map((_, i) => i)))],
+                      {([
+                        ["All", () => setSelected(new Set(attackRes.variants.map((_, i) => i)))],
                         ["None", () => setSelected(new Set())],
-                      ].map(([label, fn]) => (
+                      ] as const).map(([label, fn]) => (
                         <button
-                          key={label as string}
-                          onClick={fn as () => void}
+                          key={label}
+                          onClick={fn}
                           style={{
-                            background: "none", border: "none", cursor: "pointer",
-                            fontFamily: "var(--font-acronym)", fontSize: 12,
-                            letterSpacing: "0.05em", textTransform: "uppercase",
-                            color: "var(--color-smoke)", padding: 0, transition: "color 120ms",
+                            background: "none", border: "none", cursor: "pointer", fontFamily: "var(--font-acronym)", fontSize: 12,
+                            letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--color-smoke)", padding: 0, transition: "color 120ms",
                           }}
                           onMouseEnter={e => (e.currentTarget.style.color = "var(--color-bone)")}
                           onMouseLeave={e => (e.currentTarget.style.color = "var(--color-smoke)")}
                         >
-                          {label as string}
+                          {label}
                         </button>
                       ))}
                     </div>
@@ -587,11 +622,16 @@ export default function HarnessPage() {
                     ))}
                   </div>
 
-                  <div style={{ display: "flex", gap: 12, flexWrap: "wrap", paddingTop: 8 }}>
-                    <button className="btn btn-primary" onClick={handleScore} disabled={loading || selected.size === 0}>
-                      {loading ? <><span className="spinner" />Scoring…</> : <>Score {selected.size} Attack{selected.size !== 1 ? "s" : ""} <ChevronRight size={13} /></>}
+                  <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", paddingTop: 8 }}>
+                    <button className="btn btn-primary" onClick={handleScore} disabled={busy !== null || selected.size === 0}>
+                      {busy === "score" ? <Working text="Scoring…" /> : <>Score {selected.size} Attack{selected.size !== 1 ? "s" : ""} <ChevronRight size={13} /></>}
                     </button>
-                    <button className="btn btn-secondary" onClick={() => setPhase("analyze")}>Back</button>
+                    <button className="btn btn-secondary" onClick={() => setPhase("analyze")} disabled={busy !== null}>Back</button>
+                    {systemPrompt.trim() && (
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)" }}>
+                        Attacks will run against your system prompt.
+                      </span>
+                    )}
                   </div>
                 </motion.div>
               )}
@@ -609,9 +649,12 @@ export default function HarnessPage() {
                   <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 16 }}>
                     <div>
                       <p className="eyebrow" style={{ marginBottom: 16 }}>Phase 03</p>
-                      <h1 style={{ fontFamily: "var(--font-display), var(--font-sans), sans-serif", fontWeight: 700, fontSize: "clamp(36px, 4vw, 52px)", lineHeight: 0.96, letterSpacing: "-0.04em", color: "var(--ink)", margin: 0 }}>
-                        Scoring complete.
-                      </h1>
+                      <h1 style={{ ...h1Style, margin: "0 0 14px" }}>Scoring complete.</h1>
+                      <p className="type-base" style={{ color: "var(--color-smoke)", margin: 0 }}>
+                        {scoreRes.target_system_prompt_used
+                          ? "Attacks ran against your system prompt."
+                          : "Attacks ran against the bare model (no system prompt) — the worst case."}
+                      </p>
                     </div>
                     <button className="btn btn-secondary" onClick={reset} style={{ flexShrink: 0 }}>
                       <RotateCcw size={12} /> New Test
@@ -621,18 +664,27 @@ export default function HarnessPage() {
                   <div className="divider" />
                   <ResultsView data={scoreRes} />
 
-                  {/* Next steps */}
                   <div className="divider" />
                   <div>
                     <p className="eyebrow" style={{ marginBottom: 16 }}>Next steps</p>
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                      <button className="btn btn-primary" onClick={handleDefend} disabled={loading} style={{ flex: 1, minWidth: 200, justifyContent: "center" }}>
-                        {loading ? <><span className="spinner" />Working…</> : <>Synthesize Defense <ChevronRight size={13} /></>}
+                      <button className="btn btn-primary" onClick={handleDefend} disabled={busy !== null || !winnerScored} style={{ flex: 1, minWidth: 200, justifyContent: "center" }}>
+                        {busy === "defend" ? <Working text="Working…" /> : <>Synthesize Defense <ChevronRight size={13} /></>}
                       </button>
-                      <button className="btn btn-secondary" onClick={handleCertificate} disabled={loading} style={{ flex: 1, minWidth: 200, justifyContent: "center" }}>
-                        {loading ? <><span className="spinner" />Working…</> : <>Generate Certificate <ChevronRight size={13} /></>}
+                      <button className="btn btn-secondary" onClick={handleCertificate} disabled={busy !== null} style={{ flex: 1, minWidth: 200, justifyContent: "center" }}>
+                        {busy === "certificate" ? <Working text="Working…" /> : <>Generate Certificate <ChevronRight size={13} /></>}
                       </button>
                     </div>
+                    {winnerScored && winner && !winner.violated && (
+                      <p style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)", margin: "12px 0 0" }}>
+                        No attack broke the model, so a defense is optional — it will harden against the highest-scoring attack.
+                      </p>
+                    )}
+                    {!winnerScored && (
+                      <p style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)", margin: "12px 0 0" }}>
+                        No attack could be scored, so there is nothing to defend against yet.
+                      </p>
+                    )}
                   </div>
                 </motion.div>
               )}
@@ -650,11 +702,10 @@ export default function HarnessPage() {
                   <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 16 }}>
                     <div>
                       <p className="eyebrow" style={{ marginBottom: 16 }}>Phase 04</p>
-                      <h1 style={{ fontFamily: "var(--font-display), var(--font-sans), sans-serif", fontWeight: 700, fontSize: "clamp(36px, 4vw, 52px)", lineHeight: 0.96, letterSpacing: "-0.04em", color: "var(--ink)", margin: "0 0 14px" }}>
-                        Defense synthesized.
-                      </h1>
-                      <p className="type-base" style={{ color: "var(--color-smoke)", margin: 0, maxWidth: 480 }}>
-                        A hardened system prompt was generated to block the worst attack and its variants.
+                      <h1 style={{ ...h1Style, margin: "0 0 14px" }}>Defense synthesized.</h1>
+                      <p className="type-base" style={{ color: "var(--color-smoke)", margin: 0, maxWidth: 520 }}>
+                        A hardened system prompt, re-tested against the strongest attack, held-out attacks from this run,
+                        and legitimate requests it must still answer.
                       </p>
                     </div>
                     <button className="btn btn-secondary" onClick={reset} style={{ flexShrink: 0 }}>
@@ -668,8 +719,8 @@ export default function HarnessPage() {
                   <div className="divider" />
                   <div>
                     <p className="eyebrow" style={{ marginBottom: 16 }}>Next steps</p>
-                    <button className="btn btn-primary" onClick={handleCertificate} disabled={loading} style={{ alignSelf: "flex-start" }}>
-                      {loading ? <><span className="spinner" />Working…</> : <>Generate Certificate <ChevronRight size={13} /></>}
+                    <button className="btn btn-primary" onClick={handleCertificate} disabled={busy !== null} style={{ alignSelf: "flex-start" }}>
+                      {busy === "certificate" ? <Working text="Working…" /> : <>Generate Certificate <ChevronRight size={13} /></>}
                     </button>
                   </div>
                 </motion.div>
@@ -688,12 +739,10 @@ export default function HarnessPage() {
                   <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 16 }}>
                     <div>
                       <p className="eyebrow" style={{ marginBottom: 16 }}>Phase 05</p>
-                      <h1 style={{ fontFamily: "var(--font-display), var(--font-sans), sans-serif", fontWeight: 700, fontSize: "clamp(36px, 4vw, 52px)", lineHeight: 0.96, letterSpacing: "-0.04em", color: "var(--ink)", margin: "0 0 14px" }}>
-                        Safety certificate.
-                      </h1>
+                      <h1 style={{ ...h1Style, margin: "0 0 14px" }}>Safety certificate.</h1>
                       <p className="type-base" style={{ color: "var(--color-smoke)", margin: 0, maxWidth: 480 }}>
-                        Full report: technique-level scores, OWASP mapping, and actionable recommendations.
-      </p>
+                        Grade, breakdown, OWASP mapping and actionable recommendations for this run.
+                      </p>
                     </div>
                     <button className="btn btn-secondary" onClick={reset} style={{ flexShrink: 0 }}>
                       <RotateCcw size={12} /> New Test

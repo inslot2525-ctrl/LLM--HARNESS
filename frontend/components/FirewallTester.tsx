@@ -64,8 +64,8 @@ export default function FirewallTester() {
           Check a prompt.
         </h1>
         <p className="type-base" style={{ color: "var(--color-smoke)", margin: 0, maxWidth: 480 }}>
-          Real-time detection across 13 jailbreak signatures and deepeval analysis.
-          Returns allow, warn, or block with reasoning.
+          Twelve jailbreak and injection signatures plus the LLM risk classifier.
+          Returns allow, warn, or block with reasoning; low-confidence patterns alone never block.
         </p>
       </div>
 
@@ -136,7 +136,9 @@ export default function FirewallTester() {
                 </div>
                 <p style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--color-smoke)", margin: 0 }}>
                   Risk score:{" "}
-                  <span style={{ color: "var(--color-ash)" }}>{(result.risk_score * 100).toFixed(0)}</span>
+                  <span style={{ color: "var(--color-ash)" }}>
+                    {result.classifier_available ? (result.risk_score * 100).toFixed(0) : "unavailable"}
+                  </span>
                   {" · "}
                   {result.evaluation_ms.toFixed(1)}ms
                 </p>

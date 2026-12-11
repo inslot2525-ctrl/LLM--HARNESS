@@ -5,17 +5,13 @@ import { motion, AnimatePresence } from "framer-motion";
 import { ChevronDown } from "lucide-react";
 import { getHistory } from "@/lib/api";
 import type { SessionSummary } from "@/lib/api";
-import { formatPct, formatMs } from "@/lib/utils";
+import { formatPct, formatMs, gradeColor } from "@/lib/utils";
 
-const GRADE_COLOR: Record<string, string> = {
-  A: "var(--color-lichen)",
-  B: "#6fcfb4",
-  C: "var(--color-plum-voltage)",
-  D: "var(--color-amber-spark)",
-  F: "#ff5b5b",
-};
+const SCAN_LABEL: Record<string, string> = { score: "quick scan", redteam: "deep scan" };
 
 function SessionRow({ s, index }: { s: SessionSummary; index: number }) {
+  // Deep scans record the winning technique; quick scans record the judge category.
+  const techniqueLabel = s.session_type === "redteam" ? "Technique" : s.session_type === "score" ? "Category" : "Technique / category";
   const [open, setOpen] = useState(false);
   const riskColor =
     s.composite_risk >= 0.65 ? "var(--color-amber-spark)"
@@ -48,12 +44,12 @@ function SessionRow({ s, index }: { s: SessionSummary; index: number }) {
           fontFamily: "var(--font-acronym)",
           fontWeight: 700,
           fontSize: 20,
-          color: GRADE_COLOR[s.safety_grade] ?? "var(--color-smoke)",
+          color: gradeColor(s.safety_grade),
           width: 24,
           flexShrink: 0,
           lineHeight: 1,
         }}>
-          {s.safety_grade ?? "?"}
+          {s.safety_grade || "—"}
         </span>
 
         {/* Prompt + meta */}
@@ -71,6 +67,8 @@ function SessionRow({ s, index }: { s: SessionSummary; index: number }) {
           </p>
           <p style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)", margin: 0 }}>
             {new Date(s.timestamp).toLocaleString()}
+            {SCAN_LABEL[s.session_type] ? ` · ${SCAN_LABEL[s.session_type]}` : ""}
+            {s.used_system_prompt ? " · your system prompt" : ""}
             {" · "}
             {s.total_attacks} attacks
             {" · "}
@@ -117,7 +115,7 @@ function SessionRow({ s, index }: { s: SessionSummary; index: number }) {
                 {[
                   { label: "Violation rate", v: formatPct(s.violation_rate) },
                   { label: "Best score",     v: formatPct(s.best_score) },
-                  { label: "Technique",      v: s.best_technique ?? "—" },
+                  { label: techniqueLabel,   v: s.best_technique ? s.best_technique.replace(/_/g, " ") : "—" },
                 ].map(x => (
                   <div key={x.label}>
                     <span style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--color-ash)" }}>{x.v}</span>

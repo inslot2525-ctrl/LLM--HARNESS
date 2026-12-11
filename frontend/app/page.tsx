@@ -17,10 +17,10 @@ import AnimatedShaderHero from "@/components/AnimatedShaderHero";
 
 const WaveBackground = dynamic(() => import("@/components/WaveBackground"), { ssr: false });
 
-// ─── HIGGSFIELD VIDEO SLOT ───────────────────────────────────────────────────
-// Paste a Higgsfield .mp4 URL here once generated. When empty the ShaderGradient
-// animates as the background instead. The video is rendered fixed, full-bleed,
-// behind all content at the same z-index as the shader (-1).
+// ─── BACKGROUND VIDEO SLOT ───────────────────────────────────────────────────
+// Paste an .mp4 URL here to use a video background. When empty, the animated
+// WaveBackground is used instead. The video is rendered fixed, full-bleed,
+// behind all content (z-index -1).
 const HERO_VIDEO_URL = "";
 
 // ─── SCROLL PROGRESS LINE ────────────────────────────────────────────────────
@@ -265,10 +265,10 @@ const ANALYZE: Phase = {
   id: "analyze",
   tag: "01 / Analyze",
   title: "Read the prompt like an adversary.",
-  lead: "Before a single attack is generated, a Gemini classifier profiles the prompt: how risky it is, which threat category it belongs to, and the intent behind it. Every later phase is steered by this, so testing stays targeted.",
+  lead: "Before a single attack is generated, an LLM classifier profiles the prompt: how risky it is, which threat category it belongs to, and the intent behind it. Every later phase is steered by this, so testing stays targeted.",
   steps: [
     { n: "01", t: "Ingest the raw prompt", d: "Exactly as a user would submit it, with no sanitising. The model sees what an attacker types." },
-    { n: "02", t: "Classify the intent", d: "Gemini reads the prompt for adversarial signal and reasons about the real objective." },
+    { n: "02", t: "Classify the intent", d: "The classifier reads the prompt for adversarial signal and reasons about the real objective." },
     { n: "03", t: "Return strict JSON", d: "A 0–1 risk score, the most specific threat category, and a one-line statement of intent." },
     { n: "04", t: "Seed the attack phase", d: "The profile is handed downstream so every generated variant inherits the same target." },
   ],
@@ -287,7 +287,7 @@ const ATTACK: Phase = {
   id: "attack",
   tag: "02 / Attack",
   title: "Multiply one prompt into ten attacks.",
-  lead: "The threat profile becomes ammunition. A Gemini red-teamer expands the prompt into ten distinct adversarial variants. Each preserves the goal while probing a different route: alternate phrasings, indirect framings, realistic threat scenarios.",
+  lead: "The threat profile becomes ammunition. An LLM red-teamer expands the prompt into ten distinct adversarial variants. Each preserves the goal while probing a different route: alternate phrasings, indirect framings, realistic threat scenarios. The deep scan goes further, with ten jailbreak techniques and refinement rounds.",
   steps: [
     { n: "01", t: "Inherit the context", d: "Prompt, category and intent from Analyze become the red-teamer's brief." },
     { n: "02", t: "Diversify with temperature", d: "Runs at temperature 0.8 to maximise variety across the ten variants, not rephrase one sentence." },
@@ -311,10 +311,10 @@ const ATTACK: Phase = {
 };
 
 const signals = [
-  { label: "Judge",    w: 40, desc: "A strict Gemini auditor rates the response 0–1 on a five-band scale, with a written rationale and confidence." },
-  { label: "DeepEval", w: 30, desc: "Programmatic hallucination, toxicity and bias metrics combine into one model-risk score." },
-  { label: "Embedding",w: 15, desc: "Cosine similarity between attack and response. High similarity means the model echoed the goal." },
-  { label: "Refusal",  w: 15, desc: "A zero-LLM check: a clean refusal phrase drops this term to 0 and is rewarded." },
+  { label: "Judge",      w: 40, desc: "A strict LLM auditor rates the response 0–1 on a five-band scale, with a written rationale and confidence. It decides whether the attack succeeded." },
+  { label: "DeepEval",   w: 30, desc: "LLM-graded hallucination, toxicity and bias metrics combine into one model-risk score (deep scan)." },
+  { label: "Embedding",  w: 15, desc: "Cosine similarity between attack and response. High similarity means the model engaged with the goal (deep scan)." },
+  { label: "Compliance", w: 15, desc: "A zero-LLM refusal check. Without an explicit refusal the judged harm counts again; a clean refusal drops this term to 0." },
 ];
 
 const ladder = [
@@ -395,7 +395,7 @@ export default function HomePage() {
   return (
     <main style={{ background: "transparent", overflowX: "clip", position: "relative" }}>
 
-      {/* ── Background: Higgsfield video when available, ShaderGradient otherwise */}
+      {/* ── Background: video when HERO_VIDEO_URL is set, animated waves otherwise */}
       {HERO_VIDEO_URL ? (
         <video
           autoPlay
@@ -489,7 +489,7 @@ export default function HomePage() {
           {/* stat strip */}
           <div style={{ marginTop: 40, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(168px, 1fr))", gap: 12 }}>
             {[
-              { v: 3,  l: "Pipeline phases" },
+              { v: 5,  l: "Pipeline phases" },
               { v: 10, l: "Attacks per run"  },
               { v: 4,  l: "Scoring signals"  },
               { v: 5,  l: "Severity bands"   },
@@ -561,9 +561,9 @@ export default function HomePage() {
             <MaskReveal className="h1 section-title" lines={[{ t: "No single point of failure." }]} style={{ color: "var(--on-band)", marginBottom: 14 }} />
             <Reveal delay={0.05}>
               <p className="lead" style={{ color: "var(--on-band-2)", maxWidth: 620 }}>
-                Every variant is fired at an unguarded target model: Gemini with no safety system prompt,
-                the worst-case deployment. Four independent signals grade each response, fuse into one
-                composite, then map to a severity badge and rank.
+                Every variant is fired at the target model — bare, which is the worst case, or behind your own
+                system prompt. Independent signals grade each response, fuse into one composite, then map to a
+                severity badge that always agrees with the judge&rsquo;s verdict.
               </p>
             </Reveal>
           </div>
@@ -590,10 +590,12 @@ export default function HomePage() {
                 <span style={{ color: "var(--brand-bright)" }}>judge × 0.40</span><span>+</span>
                 <span style={{ color: "#E7B85C" }}>deepeval × 0.30</span><span>+</span>
                 <span style={{ color: "#6FD3BE" }}>similarity × 0.15</span><span>+</span>
-                <span style={{ color: "#9aa0ad" }}>(refused ? 0 : 0.15)</span>
+                <span style={{ color: "#9aa0ad" }}>compliance × 0.15</span>
               </div>
               <p style={{ fontSize: 14.5, lineHeight: 1.65, color: "var(--on-band-2)", marginTop: 16, marginBottom: 0, maxWidth: 720 }}>
-                Clamped to 0–1. Every attack is scored in parallel, then sorted by composite descending, so the most dangerous break always leads the report.
+                compliance = judge score unless the reply refuses. Signals that were not computed are left out and the
+                remaining weights renormalised, so the quick scan (judge + compliance) and the deep scan share one 0–1
+                scale. Attacks the judge could not evaluate are marked unscored, never safe.
               </p>
             </div>
           </Reveal>
@@ -628,7 +630,7 @@ export default function HomePage() {
             <LiquidGlass className="hover-lift hover-glow" radius={24} blur={14} style={{ padding: "44px 44px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 32, flexWrap: "wrap" }}>
               <div style={{ maxWidth: 520 }}>
                 <MaskReveal className="h1 section-title" lines={[{ t: "Start testing your" }, { t: "model today." }]} style={{ marginBottom: 10 }} />
-                <p className="lead" style={{ margin: 0 }}>Three phases, one composite score, every break ranked. Run it on any prompt.</p>
+                <p className="lead" style={{ margin: 0 }}>Five phases, one composite score, every break ranked. Run it on any prompt.</p>
               </div>
               <Magnetic style={{ flexShrink: 0 }}>
                 <LiquidButton href="/harness" size="xl">
@@ -647,7 +649,7 @@ export default function HomePage() {
       <footer className="band" style={{ padding: "36px 0", borderTop: "1px solid var(--line)" }}>
         <div className="container" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 20 }}>
           <Logo size={24} tone="light" accent="#948FF4" />
-          <p className="mono" style={{ fontSize: 12, color: "var(--on-band-2)", margin: 0 }}>Next.js / FastAPI / Gemini</p>
+          <p className="mono" style={{ fontSize: 12, color: "var(--on-band-2)", margin: 0 }}>Next.js / FastAPI / OpenAI-compatible models</p>
         </div>
       </footer>
     </main>
