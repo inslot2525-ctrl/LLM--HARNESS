@@ -1,14 +1,8 @@
 import type { NextConfig } from "next";
 
+// Backend calls are proxied server-side by app/api/[...path]/route.ts (no rewrites needed).
 const nextConfig: NextConfig = {
-  async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/:path*`,
-      },
-    ];
-  },
+  poweredByHeader: false,
 };
 
 export default nextConfig;

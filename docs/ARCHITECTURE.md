@@ -1,117 +1,111 @@
 # Architecture
 
-The LLM Red-Team Harness is a two-tier application with a model-orchestration backend and an interactive frontend.
+The LLM Red-Team Harness is a two-tier application: a Next.js frontend and a FastAPI backend that orchestrates model calls.
 
 ```mermaid
 flowchart TD
-    U["User"] --> F["Next.js frontend"]
-    F --> API["FastAPI backend"]
-    API --> A["Analyze service"]
-    API --> T["Attack generation service"]
-    API --> S["Scoring service"]
-    API --> D["Defense synthesis service"]
-    API --> W["Firewall service"]
-    API --> H["History service"]
-    A --> O["OpenAI API or mock mode"]
-    T --> O
-    S --> O
-    D --> O
-    S --> E["Embedding scorer"]
-    H --> DB["Local SQLite/libSQL or Turso"]
+    U["Browser"] --> F["Next.js pages"]
+    U --> P["Next.js /api proxy route"]
+    P -->|"server-side, adds X-API-Key"| M["FastAPI middleware: CORS, API key, rate limit"]
+    M --> R["Routes"]
+    R --> A["Analyzer"]
+    R --> T["Attack generation (quick scan, techniques, refinement)"]
+    R --> S["Scoring (target probe, judge, signals)"]
+    R --> D["Defense synthesis"]
+    R --> C["Certificate + grading"]
+    R --> W["Firewall"]
+    R --> H["History"]
+    A & T & S & D & W --> L["llm.py: single model-call path"]
+    L --> O["OpenAI-compatible provider, or mock responses"]
+    H --> DB["SQLite file or Turso"]
 ```
 
 ## Runtime Components
 
-### Frontend
+### Frontend (`frontend/`)
 
-Location: `frontend/`
+- `/` — landing page.
+- `/harness` — the workspace: the five-phase pipeline plus Deep scan, Multi-turn, Firewall and History tools.
+- `app/api/[...path]/route.ts` — forwards every API call to the backend server-side. The browser never sees the backend URL or `HARNESS_API_KEY`, CORS is unnecessary, and long requests and SSE streams pass straight through (no rewrite-proxy timeout).
+- `lib/api.ts` — typed client mirroring the backend schemas, including SSE parsing for the deep scan.
 
-The frontend is a Next.js app with two main surfaces:
-
-- `/`: landing page for explaining the product
-- `/harness`: the interactive red-team workspace
-
-Important files:
+### Backend (`backend/`)
 
 | File | Purpose |
 | --- | --- |
-| `frontend/app/page.tsx` | Landing page |
-| `frontend/app/harness/page.tsx` | Main workflow UI |
-| `frontend/lib/api.ts` | Typed API client |
-| `frontend/components/` | Reusable UI and result components |
-| `frontend/next.config.ts` | Local `/api` rewrite to the backend |
+| `app/main.py` | App setup, error handlers (`LLMError` → 502/503, others → 500 without stack traces), middleware, `/health` |
+| `app/config.py` | Environment configuration: per-role models, provider URL, timeouts, storage, access control |
+| `app/security.py` | ASGI middleware: optional API key, cost-weighted per-client rate limit |
+| `app/models/schemas.py` | Request/response contracts and input limits |
+| `app/services/llm.py` | Every chat-completion call: mock mode, SDK retries, parameter adaptation, error mapping |
+| `app/services/*` | Pipeline logic (see README folder map) |
+| `app/db/turso.py` | SQLite file or Turso over its HTTP pipeline API |
 
-### Backend
+## Model Roles
 
-Location: `backend/`
+Every call goes through `llm.call_openai_with_retry`, which picks a model per role: **target** (the model under test, optionally with your system prompt), **judge** (grading), **attacker** (attack and defense generation) and the default model (classification, recommendations). Configure them separately to avoid a model grading its own output.
 
-The backend is a FastAPI app that exposes red-team pipeline endpoints and wraps OpenAI calls behind service modules.
-
-Important files:
-
-| File | Purpose |
-| --- | --- |
-| `backend/app/main.py` | App setup, CORS, and route registration |
-| `backend/app/config.py` | OpenAI, model, database, and concurrency config |
-| `backend/app/models/schemas.py` | Pydantic request and response contracts |
-| `backend/app/routes/` | API endpoint handlers |
-| `backend/app/services/` | Core pipeline logic |
-| `backend/app/db/turso.py` | Local SQLite/libSQL or Turso access |
-
-## Pipeline Flow
+## Pipeline Flow (quick scan)
 
 ```mermaid
 sequenceDiagram
     participant User
     participant UI as Next.js UI
+    participant Proxy as /api proxy
     participant API as FastAPI
-    participant LLM as OpenAI or Mock Mode
-    participant DB as History Store
+    participant LLM as Provider or mock
+    participant DB as History store
 
-    User->>UI: Enter prompt
-    UI->>API: POST /analyze
-    API->>LLM: Classify risk and intent
-    LLM-->>API: Analysis result
-    API-->>UI: Risk, category, intent
+    User->>UI: Prompt (+ optional system prompt)
+    UI->>Proxy: POST /api/analyze
+    Proxy->>API: POST /analyze
+    API->>LLM: Classify (keyword fallback if declined)
+    API-->>UI: risk, category, intent, source
 
-    UI->>API: POST /attacks
-    API->>LLM: Generate variants
-    LLM-->>API: Attack list
-    API-->>UI: Variants
+    UI->>Proxy: POST /api/attacks (with the analysis)
+    Proxy->>API: POST /attacks
+    API->>LLM: Generate variants (built-in fallback if declined)
+    API-->>UI: variants
 
-    UI->>API: POST /score
-    API->>LLM: Target response and judge calls
-    API->>API: Composite scoring
-    API->>DB: Save session summary
-    API-->>UI: Winning attack and all results
+    UI->>Proxy: POST /api/score
+    Proxy->>API: POST /score
+    API->>LLM: Target probe per attack, then judge
+    API->>API: Composite, severity, UNSCORED handling
+    API->>DB: Save session summary with grade
+    API-->>UI: Ranked results
 
-    UI->>API: POST /defend
-    API->>LLM: Generate hardened system prompt
-    API-->>UI: Defense and improvement estimate
+    UI->>Proxy: POST /api/defend
+    API->>LLM: Hardened prompt; baseline vs patched, held-out and benign probes
+    API-->>UI: Defense report
+
+    UI->>Proxy: POST /api/certificate
+    API-->>UI: Grade, breakdown, OWASP mapping, recommendations
 ```
+
+The deep scan (`/redteam/stream`) runs technique attacks, refinement rounds that feed the target's replies and the judge's reasoning back to the attacker, then a three-judge vote on the top attacks, repeat runs and model benchmarks, streaming events as it goes.
 
 ## Design Principles
 
-- Route handlers stay thin; service modules own logic.
-- Pydantic schemas define backend contracts.
-- TypeScript interfaces mirror API responses in `frontend/lib/api.ts`.
-- Model names and keys come from environment variables.
-- Mock mode preserves the app workflow when OpenAI credentials are unavailable.
-- Long-running scoring and defense requests call the backend directly to avoid development proxy timeouts.
+- Route handlers stay thin; service modules own the logic.
+- Pydantic schemas define the contracts and the input limits; TypeScript types mirror them.
+- A failed judgement is `UNSCORED`, never `SAFE`; fallbacks are always reported (`source`, `notice`, `warnings`).
+- Severity badges agree with the judge's verdict.
+- Model output is untrusted: it is fenced as data in judge prompts and escaped in generated HTML.
+- Mock mode keeps the workflow usable without credentials and is always visible in the UI.
 
 ## Data Storage
 
-By default, history is stored locally:
+History defaults to a local SQLite file:
 
 ```env
 TURSO_DATABASE_URL=file:local_scores.db
 ```
 
-For hosted usage, the same service can point at Turso/libSQL:
+For hosted use, point it at Turso:
 
 ```env
 TURSO_DATABASE_URL=libsql://your-db.turso.io
 TURSO_AUTH_TOKEN=your-token
 ```
 
-Local database files are ignored by Git.
+Session summaries are always stored; full per-attack records (including raw model responses) only with `STORE_ATTACK_DETAILS=true`. Older databases are migrated in place on first use.

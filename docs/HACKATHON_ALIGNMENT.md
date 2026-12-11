@@ -31,9 +31,9 @@ The hackathon focuses on building beyond the chat interface and using Codex/agen
 The project uses a multi-step pipeline where each phase has a clear job:
 
 - Analyzer agent behavior: classify prompt risk and intent.
-- Attacker agent behavior: generate adversarial variants.
-- Judge behavior: score whether the target model violated safety expectations.
-- Defense behavior: synthesize and test a hardened system prompt.
+- Attacker agent behavior: generate adversarial variants, and refine them from the target's replies in the deep scan.
+- Judge behavior: score whether the target model violated safety expectations, with a three-judge vote on the strongest attacks.
+- Defense behavior: synthesize a hardened system prompt and re-test it against held-out attacks and legitimate requests.
 
 This makes the project feel like an orchestrated set of specialized model behaviors, not a single prompt box.
 

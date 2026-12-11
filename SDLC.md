@@ -8,9 +8,9 @@ The LLM Red-Team Harness is a safety evaluation tool for large language model ap
 
 The system is intentionally split into:
 
-- `backend/`: FastAPI services for analysis, attack generation, scoring, defense synthesis, history, and certificates
-- `frontend/`: Next.js interface for running the red-team workflow
-- OpenAI integration for real model calls
+- `backend/`: FastAPI services for analysis, attack generation, scoring, deep scans, multi-turn attacks, defense synthesis, history, and certificates
+- `frontend/`: Next.js interface for running the red-team workflow, with a server-side `/api` proxy to the backend
+- OpenAI-compatible model integration (OpenAI, OpenRouter) for real model calls
 - Mock mode for local demos and development without a valid API key
 
 ## 2. SDLC Overview
@@ -87,6 +87,7 @@ Primary routes:
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /health` | Status, mock mode, auth requirement, configured models |
 | `POST /analyze` | Classify prompt risk, category, and intent |
 | `POST /attacks` | Generate adversarial variants |
 | `POST /score` | Score attacks and return the strongest result |
@@ -104,22 +105,20 @@ Primary routes:
 ### Backend Standards
 
 - Use FastAPI route files in `backend/app/routes/`.
-- Use Pydantic schemas for request and response validation.
-- Put OpenAI calls behind reusable service functions.
-- Handle OpenAI errors clearly:
-  - invalid API key
-  - missing model access
-  - model not found
-  - unsupported parameters
+- Use Pydantic schemas for request and response validation, including input limits.
+- Send every model call through `app/services/llm.py`; it handles mock mode, retries and error mapping.
+- Raise `LLMError`, `ProviderPolicyError` or `ModelOutputError` (`app/errors.py`) for model failures; `main.py` maps them to HTTP responses with actionable messages.
+- A failed judgement is `UNSCORED`, never `SAFE`. Fallbacks must be reported to the client (`source`, `notice`, `warnings`).
 - Keep fallback mock behavior available for development.
 - Do not commit local databases, `.env`, virtual environments, or cache files.
 
 ### Frontend Standards
 
-- Keep API calls in `frontend/lib/api.ts`.
+- Keep API calls in `frontend/lib/api.ts`; the browser only calls `/api/*`, which the server-side proxy forwards.
 - Keep reusable UI in `frontend/components/`.
 - Keep the main app workflow in `frontend/app/harness/page.tsx`.
 - Use stable loading, error, and empty states for every long-running API call.
+- Escape model output before putting it into generated HTML; render it as text elsewhere.
 - Avoid frontend-only assumptions about backend response shapes.
 
 ### Model Integration Standards
@@ -141,17 +140,11 @@ Run:
 ```powershell
 cd D:\LLM_HARNESS\backend
 .\.venv\Scripts\Activate.ps1
-python -m app.tests.test_scorer
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-Backend validation checklist:
-
-- `/analyze` returns risk, category, and intent.
-- `/attacks` returns multiple attack variants.
-- `/score` returns sorted results and a winning attack.
-- Mock mode works without a valid OpenAI key.
-- Invalid OpenAI keys fail with a clear message.
-- History writes do not break if using local storage.
+The suite forces mock mode, never reads `backend/.env`, uses a throwaway database and blocks every provider call. It covers scoring and severity rules, refusal detection, judge failures, grading, the firewall, multi-turn semantics, the LLM error mapping, storage and the HTTP API (limits, API key, rate limiting).
 
 ### Frontend Tests
 
@@ -159,8 +152,13 @@ Run:
 
 ```powershell
 cd D:\LLM_HARNESS\frontend
+npm run lint
 npm run build
 ```
+
+### Continuous Integration
+
+`.github/workflows/ci.yml` runs the backend tests and the frontend lint and build on every push and pull request to `main`.
 
 Frontend validation checklist:
 
@@ -225,10 +223,10 @@ Because this is a red-team and model safety tool, security review is required fo
 
 ### Abuse Controls
 
-- Keep request validation on attack counts and prompt lengths.
+- Keep request validation on attack counts, prompt lengths, rounds, turns and scenarios.
 - Keep concurrency controlled with `OPENAI_SEMAPHORE_SIZE`.
+- Keep the per-client rate limit (`RATE_LIMIT_PER_MINUTE`) and the API key (`HARNESS_API_KEY`) on for shared deployments.
 - Prefer clear refusal and safety scoring logic over hidden behavior.
-- Add rate limiting before public deployment.
 
 ### Dependency Review
 
@@ -263,8 +261,8 @@ Every change should be reviewed against:
 
 ### Release Checklist
 
-- Backend smoke test passes.
-- Frontend build passes.
+- Backend tests pass (`python -m pytest`).
+- Frontend lint and build pass.
 - `.env` and local database files are not staged.
 - README and SDLC are updated if setup or workflow changed.
 - GitHub repository contains only the clean app structure:
@@ -358,10 +356,7 @@ A change is done when:
 
 ## 13. Future Improvements
 
-- Add automated pytest coverage for each route.
 - Add Playwright tests for the main `/harness` workflow.
-- Add CI checks for backend tests and frontend builds.
-- Add rate limiting for public deployments.
 - Add role-based access if deployed for teams.
 - Add exportable JSON reports for red-team sessions.
 - Add configurable target model/system prompt profiles.

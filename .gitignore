@@ -44,6 +44,11 @@ openai-ready-project/
 .npm-cache/
 openai-ready-project/.npm-cache/
 
+# Large media (GitHub rejects files over 100 MB)
+*.mp4
+*.mov
+*.webm
+
 # OS and editor files
 .DS_Store
 Thumbs.db

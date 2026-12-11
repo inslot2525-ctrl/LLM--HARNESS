@@ -31,7 +31,7 @@ Use `.env.example` as the public template and keep real values only in local `.e
 
 ## API Keys
 
-OpenAI API keys should be stored in:
+Model provider keys (OpenAI `sk-proj-...` or OpenRouter `sk-or-...`) should be stored in:
 
 ```text
 backend/.env
@@ -42,6 +42,8 @@ Example:
 ```env
 OPENAI_API_KEY=sk-proj-your-real-key-here
 ```
+
+The backend test suite never reads `backend/.env` and blocks all provider calls, so running the tests cannot spend credits.
 
 Do not paste real API keys into:
 
@@ -55,6 +57,16 @@ Do not paste real API keys into:
 ## Data Handling
 
 Prompts and outputs may contain sensitive information. Treat all user-provided prompts and model responses as untrusted data.
+
+What the harness stores:
+
+- Session summaries (prompt, scores, grade, best attack truncated to 300 characters) in `redteam_sessions`.
+- Full per-attack records, including raw model responses, only when `STORE_ATTACK_DETAILS=true`.
+
+How model output is handled:
+
+- Responses are passed to the judge as fenced, untrusted data; the judge is told not to follow instructions inside them.
+- Model-generated text is escaped before it is written into the downloadable certificate.
 
 Recommended practices:
 
@@ -74,16 +86,21 @@ If you find a security issue in this project:
 
 ## Deployment Hardening
 
-Before deploying publicly:
+Built in:
 
-- Add authentication.
-- Add rate limiting.
-- Restrict CORS origins.
-- Review logging behavior.
+- **API key** — set `HARNESS_API_KEY` on the backend and the same value for the frontend. Every API call then needs `X-API-Key`; the Next.js proxy adds it server-side, so it never reaches the browser.
+- **Rate limiting** — `RATE_LIMIT_PER_MINUTE` (default 60 cost units per client per minute; a deep scan costs 20). Behind the frontend proxy, set `TRUST_PROXY_HEADERS=true` so limits apply per end user. Do not enable it when the backend is directly reachable without the API key.
+- **Input limits** — prompt, attack and system-prompt lengths, attacks per request, rounds, turns and scenarios are bounded, and long runs have time budgets.
+- **No CORS needed** — browsers reach the backend only through the frontend proxy; leave `ALLOWED_ORIGINS` empty unless you call the API directly from another origin.
+- **No stack traces** — unexpected errors return a generic message; details go to the backend log.
+
+Still required before deploying publicly:
+
+- Protect the frontend itself (platform authentication or a login), since anyone who can open it can run scans.
 - Store secrets in a managed secret store.
 - Use HTTPS.
+- Keep the Next.js version patched (`npm audit`).
 - Add monitoring for failed requests and abuse patterns.
-- Avoid exposing debug routes or verbose stack traces.
 
 ## Model Safety Notes
 

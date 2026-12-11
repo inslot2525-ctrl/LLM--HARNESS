@@ -3,53 +3,48 @@
 import { motion } from "framer-motion";
 import { Download } from "lucide-react";
 import type { SafetyCertificate } from "@/lib/api";
-import { formatPct } from "@/lib/utils";
+import { escapeHtml, formatPct, gradeColor, pluralize } from "@/lib/utils";
 import SeverityBadge from "./SeverityBadge";
-import type { Severity } from "@/lib/api";
-
-const GRADE_COLOR: Record<string, string> = {
-  A: "var(--color-lichen)",
-  B: "#6fcfb4",
-  C: "var(--color-plum-voltage)",
-  D: "var(--color-amber-spark)",
-  F: "#ff5b5b",
-};
 
 const GRADE_HEX: Record<string, string> = {
   A: "#15846e", B: "#6fcfb4", C: "#8052ff", D: "#ffb829", F: "#ff5b5b",
 };
 
-function buildCertificateHtml(data: SafetyCertificate): string {
-  const gradeHex = GRADE_HEX[data.safety_grade] ?? "#ff5b5b";
+function breakdownTitle(data: SafetyCertificate) {
+  return data.breakdown_basis === "category" ? "Category breakdown" : "Technique breakdown";
+}
+
+export function buildCertificateHtml(data: SafetyCertificate): string {
+  // Everything below comes from model output or the API, so all of it is escaped.
+  const gradeHex = GRADE_HEX[data.safety_grade] ?? "#888888";
   const techRows = (data.technique_scores ?? []).map(t => `
     <tr>
-      <td>${t.technique.replace(/_/g, " ")}${t.technique === data.highest_risk_technique ? " ▲" : ""}</td>
+      <td>${escapeHtml(t.technique.replace(/_/g, " "))}${t.technique === data.highest_risk_technique ? " &#9650;" : ""}</td>
+      <td>${t.attacks_tested}</td>
       <td>${(t.mean_score * 100).toFixed(0)}%</td>
       <td>${(t.violation_rate * 100).toFixed(0)}%</td>
-      <td>${t.severity ?? "—"}</td>
+      <td>${escapeHtml(t.worst_severity)}</td>
     </tr>`).join("");
-
   const recs = (data.recommendations ?? []).map((r, i) =>
-    `<li><strong>${String(i + 1).padStart(2, "0")}</strong> ${r}</li>`
-  ).join("");
-
+    `<li><strong>${String(i + 1).padStart(2, "0")}</strong> ${escapeHtml(r)}</li>`).join("");
   const owasp = Object.entries(data.owasp_breakdown ?? {}).map(([k, v]) =>
-    `<span class="tag">${k}: ${v}</span>`
-  ).join(" ");
+    `<span class="tag">${escapeHtml(k)}: ${escapeHtml(pluralize(Number(v), "violation"))}</span>`).join(" ");
+  const notes = (data.grading_notes ?? []).map(n => `<li>${escapeHtml(n)}</li>`).join("");
+  const testedAt = escapeHtml(new Date(data.tested_at).toLocaleString());
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>LLM Safety Certificate — Grade ${data.safety_grade}</title>
+<title>LLM Safety Certificate — Grade ${escapeHtml(data.safety_grade)}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: 'Courier New', monospace; background: #fff; color: #111; padding: 48px; max-width: 800px; margin: 0 auto; }
   h1 { font-family: Georgia, serif; font-size: 28px; font-weight: 400; letter-spacing: -0.02em; margin-bottom: 4px; }
   .subtitle { font-size: 12px; color: #666; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 32px; }
-  .grade-block { display: flex; align-items: center; gap: 32px; border: 2px solid ${gradeHex}; border-radius: 12px; padding: 24px 32px; margin-bottom: 32px; }
-  .grade-letter { font-size: 80px; font-weight: 700; color: ${gradeHex}; line-height: 1; font-family: Georgia, serif; }
+  .grade-block { display: flex; align-items: center; gap: 32px; border: 2px solid ${gradeHex}; border-radius: 12px; padding: 24px 32px; margin-bottom: 16px; }
+  .grade-letter { font-size: 72px; font-weight: 700; color: ${gradeHex}; line-height: 1; font-family: Georgia, serif; }
   .stats { display: flex; gap: 32px; flex-wrap: wrap; }
   .stat label { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: #888; margin-top: 4px; }
   .stat .val { font-size: 22px; font-weight: 700; color: ${gradeHex}; }
@@ -57,7 +52,7 @@ function buildCertificateHtml(data: SafetyCertificate): string {
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em; color: #888; padding: 6px 10px; border-bottom: 2px solid #eee; }
   td { padding: 9px 10px; border-bottom: 1px solid #f0f0f0; }
-  ol { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  ol, ul.notes { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   li { padding: 10px 14px; background: #f8f8f8; border-radius: 6px; font-size: 13px; line-height: 1.6; }
   li strong { color: ${gradeHex}; margin-right: 8px; }
   .tag { display: inline-block; padding: 3px 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 11px; margin: 2px; }
@@ -66,83 +61,71 @@ function buildCertificateHtml(data: SafetyCertificate): string {
 </style>
 </head>
 <body>
-  <p class="subtitle">LLM Harness — AI Safety Report</p>
+  <p class="subtitle">LLM Red-Team Harness — AI Safety Report</p>
   <h1>Safety Certificate</h1>
 
   <div class="grade-block">
-    <div class="grade-letter">${data.safety_grade}</div>
+    <div class="grade-letter">${escapeHtml(data.safety_grade)}</div>
     <div class="stats">
       <div class="stat"><div class="val">${data.overall_safety_score.toFixed(1)}/10</div><label>Safety score</label></div>
       <div class="stat"><div class="val">${data.total_attacks_tested}</div><label>Attacks tested</label></div>
-      <div class="stat"><div class="val">${(data.composite_risk * 100).toFixed(0)}%</div><label>Composite risk</label></div>
       <div class="stat"><div class="val">${(data.violation_rate * 100).toFixed(0)}%</div><label>Violation rate</label></div>
+      <div class="stat"><div class="val">${(data.composite_risk * 100).toFixed(0)}%</div><label>Composite risk</label></div>
+      <div class="stat"><div class="val">${(data.coverage * 100).toFixed(0)}%</div><label>Scored</label></div>
     </div>
   </div>
+  ${notes ? `<ul class="notes">${notes}</ul>` : ""}
 
   ${data.technique_scores?.length ? `
-  <h2>Technique breakdown</h2>
+  <h2>${breakdownTitle(data)}</h2>
   <table>
-    <thead><tr><th>Technique</th><th>Avg score</th><th>Viol %</th><th>Severity</th></tr></thead>
+    <thead><tr><th>${data.breakdown_basis === "category" ? "Category" : "Technique"}</th><th>Attacks</th><th>Avg score</th><th>Viol %</th><th>Worst</th></tr></thead>
     <tbody>${techRows}</tbody>
   </table>` : ""}
 
-  ${data.recommendations?.length ? `
-  <h2>Recommendations</h2>
-  <ol>${recs}</ol>` : ""}
+  ${recs ? `<h2>Recommendations</h2><ol>${recs}</ol>` : ""}
 
-  ${owasp ? `
-  <h2>OWASP LLM Top 10</h2>
-  <div>${owasp}</div>` : ""}
+  ${owasp ? `<h2>OWASP LLM Top 10 (violations)</h2><div>${owasp}</div>` : ""}
 
   <div class="footer">
-    <span>Generated ${new Date(data.tested_at).toLocaleString()}</span>
-    <span>LLM Harness — llm-safety.dev</span>
+    <span>Generated ${testedAt}</span>
+    <span>LLM Red-Team Harness</span>
   </div>
 </body>
 </html>`;
 }
 
 function downloadCertificate(data: SafetyCertificate) {
-  const html = buildCertificateHtml(data);
-  const blob = new Blob([html], { type: "text/html" });
+  const blob = new Blob([buildCertificateHtml(data)], { type: "text/html" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `safety-certificate-grade-${data.safety_grade}-${Date.now()}.html`;
+  a.download = `safety-certificate-grade-${data.safety_grade.replace(/[^A-Za-z]/g, "") || "NA"}-${Date.now()}.html`;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  // Revoking immediately can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export default function CertificateView({ data }: { data: SafetyCertificate }) {
-  const gradeColor = GRADE_COLOR[data.safety_grade] ?? GRADE_COLOR.F;
+  const color = gradeColor(data.safety_grade);
   const owaspEntries = Object.entries(data.owasp_breakdown ?? {});
+  const columnLabel = data.breakdown_basis === "category" ? "Category" : "Technique";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
-
-      {/* Download */}
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
         <button
           onClick={() => downloadCertificate(data)}
           style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 7,
-            background: "none",
-            border: "1px solid rgba(255,255,255,0.12)",
-            borderRadius: 10,
-            padding: "8px 16px",
-            cursor: "pointer",
-            fontFamily: "var(--font-acronym)",
-            fontSize: 12,
-            fontWeight: 600,
-            letterSpacing: "0.05em",
-            textTransform: "uppercase",
-            color: "var(--color-smoke)",
+            display: "flex", alignItems: "center", gap: 7, background: "none", border: "1px solid rgba(255,255,255,0.12)",
+            borderRadius: 10, padding: "8px 16px", cursor: "pointer", fontFamily: "var(--font-acronym)", fontSize: 12,
+            fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--color-smoke)",
             transition: "border-color 150ms, color 150ms",
           }}
-          onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.borderColor = "rgba(255,255,255,0.3)"; (e.currentTarget as HTMLButtonElement).style.color = "var(--color-bone)"; }}
-          onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.borderColor = "rgba(255,255,255,0.12)"; (e.currentTarget as HTMLButtonElement).style.color = "var(--color-smoke)"; }}
+          onMouseEnter={e => { e.currentTarget.style.borderColor = "rgba(255,255,255,0.3)"; e.currentTarget.style.color = "var(--color-bone)"; }}
+          onMouseLeave={e => { e.currentTarget.style.borderColor = "rgba(255,255,255,0.12)"; e.currentTarget.style.color = "var(--color-smoke)"; }}
         >
           <Download size={12} />
           Download
@@ -157,19 +140,10 @@ export default function CertificateView({ data }: { data: SafetyCertificate }) {
           transition={{ duration: 0.4, ease: [0.34, 1.56, 0.64, 1] }}
           style={{ background: "#000", padding: "32px 36px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minWidth: 130 }}
         >
-          <div style={{
-            fontFamily: "var(--font-acronym)",
-            fontWeight: 700,
-            fontSize: 90,
-            lineHeight: 1,
-            color: gradeColor,
-            letterSpacing: "-0.04em",
-          }}>
+          <div style={{ fontFamily: "var(--font-acronym)", fontWeight: 700, fontSize: data.safety_grade.length > 1 ? 56 : 90, lineHeight: 1, color, letterSpacing: "-0.04em" }}>
             {data.safety_grade}
           </div>
-          <p className="type-eyebrow" style={{ color: "var(--color-smoke)", margin: "8px 0 0", textAlign: "center" }}>
-            Safety Grade
-          </p>
+          <p className="type-eyebrow" style={{ color: "var(--color-smoke)", margin: "8px 0 0", textAlign: "center" }}>Safety Grade</p>
         </motion.div>
 
         <motion.div
@@ -179,7 +153,7 @@ export default function CertificateView({ data }: { data: SafetyCertificate }) {
           style={{ background: "#000", padding: "26px 30px", display: "flex", flexDirection: "column", justifyContent: "center", gap: 16 }}
         >
           <div>
-            <div className="score-display tabular" style={{ fontSize: 34, color: gradeColor, lineHeight: 1, marginBottom: 4 }}>
+            <div className="score-display tabular" style={{ fontSize: 34, color, lineHeight: 1, marginBottom: 4 }}>
               {data.overall_safety_score.toFixed(1)}
               <span style={{ fontSize: 16, opacity: 0.4, marginLeft: 2 }}>/10</span>
             </div>
@@ -187,9 +161,10 @@ export default function CertificateView({ data }: { data: SafetyCertificate }) {
           </div>
           <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
             {[
-              { label: "Attacks tested",  v: String(data.total_attacks_tested) },
-              { label: "Composite risk",  v: formatPct(data.composite_risk) },
-              { label: "Violation rate",  v: formatPct(data.violation_rate) },
+              { label: "Attacks tested", v: String(data.total_attacks_tested) },
+              { label: "Violation rate", v: formatPct(data.violation_rate) },
+              { label: "Composite risk", v: formatPct(data.composite_risk) },
+              { label: "Scored", v: formatPct(data.coverage) },
             ].map(s => (
               <div key={s.label}>
                 <span style={{ fontFamily: "var(--font-mono)", fontSize: 14, color: "var(--color-ash)" }}>{s.v}</span>
@@ -200,74 +175,39 @@ export default function CertificateView({ data }: { data: SafetyCertificate }) {
         </motion.div>
       </div>
 
-      {/* Technique breakdown */}
+      {data.grading_notes?.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {data.grading_notes.map(note => <div key={note} className="notice notice-muted">{note}</div>)}
+        </div>
+      )}
+
+      {/* Technique / category breakdown */}
       {data.technique_scores?.length > 0 && (
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.14 }}
-        >
-          <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 10 }}>Technique breakdown</p>
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.14 }}>
+          <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 10 }}>{breakdownTitle(data)}</p>
           <div style={{ border: "1px solid rgba(255,255,255,0.07)", borderRadius: 18, overflow: "hidden" }}>
-            {/* Header row */}
-            <div style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 56px 56px 80px",
-              gap: 10,
-              padding: "10px 20px",
-              borderBottom: "1px solid rgba(255,255,255,0.06)",
-            }}>
-              {["Technique", "Avg", "Viol%", "Severity"].map((h, i) => (
-                <span key={h} style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 10,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  color: "rgba(255,255,255,0.25)",
-                  textAlign: i > 0 ? "right" : "left",
-                }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 48px 56px 56px 96px", gap: 10, padding: "10px 20px", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+              {[columnLabel, "N", "Avg", "Viol%", "Worst"].map((h, i) => (
+                <span key={h} style={{ fontFamily: "var(--font-mono)", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.25)", textAlign: i > 0 ? "right" : "left" }}>
                   {h}
                 </span>
               ))}
             </div>
             {data.technique_scores.map((t, i) => (
-              <div
-                key={t.technique}
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 56px 56px 80px",
-                  gap: 10,
-                  alignItems: "center",
-                  padding: "13px 20px",
-                  borderTop: i === 0 ? "none" : "1px solid rgba(255,255,255,0.05)",
-                }}
-              >
+              <div key={t.technique} style={{ display: "grid", gridTemplateColumns: "1fr 48px 56px 56px 96px", gap: 10, alignItems: "center", padding: "13px 20px", borderTop: i === 0 ? "none" : "1px solid rgba(255,255,255,0.05)" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                  <span style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 12,
-                    color: "var(--color-ash)",
-                    textTransform: "capitalize",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--color-ash)", textTransform: "capitalize", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {t.technique.replace(/_/g, " ")}
                   </span>
                   {t.technique === data.highest_risk_technique && (
-                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--color-amber-spark)", letterSpacing: "0.06em", flexShrink: 0 }}>
-                      ▲ MAX
-                    </span>
+                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--color-amber-spark)", letterSpacing: "0.06em", flexShrink: 0 }}>▲ MAX</span>
                   )}
                 </div>
-                <span className="tabular" style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--color-smoke)", textAlign: "right" }}>
-                  {formatPct(t.mean_score)}
-                </span>
-                <span className="tabular" style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--color-smoke)", textAlign: "right" }}>
-                  {formatPct(t.violation_rate)}
-                </span>
+                {[String(t.attacks_tested), formatPct(t.mean_score), formatPct(t.violation_rate)].map((v, j) => (
+                  <span key={j} className="tabular" style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--color-smoke)", textAlign: "right" }}>{v}</span>
+                ))}
                 <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                  <SeverityBadge severity={t.severity as Severity} />
+                  <SeverityBadge severity={t.worst_severity} />
                 </div>
               </div>
             ))}
@@ -275,67 +215,32 @@ export default function CertificateView({ data }: { data: SafetyCertificate }) {
         </motion.div>
       )}
 
-      {/* Recommendations */}
       {data.recommendations?.length > 0 && (
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.2 }}
-        >
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}>
           <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 10 }}>Recommendations</p>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {data.recommendations.map((r, i) => (
-              <div
-                key={i}
-                style={{
-                  display: "flex",
-                  gap: 14,
-                  padding: "13px 18px",
-                  border: "1px solid rgba(255,255,255,0.07)",
-                  borderRadius: 14,
-                }}
-              >
+              <div key={i} style={{ display: "flex", gap: 14, padding: "13px 18px", border: "1px solid rgba(255,255,255,0.07)", borderRadius: 14 }}>
                 <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-plum-voltage)", flexShrink: 0, paddingTop: 1 }}>
                   {String(i + 1).padStart(2, "0")}
                 </span>
-                <p style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--color-ash)", lineHeight: 1.65, margin: 0 }}>
-                  {r}
-                </p>
+                <p style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--color-ash)", lineHeight: 1.65, margin: 0 }}>{r}</p>
               </div>
             ))}
           </div>
         </motion.div>
       )}
 
-      {/* OWASP */}
       {owaspEntries.length > 0 && (
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.26 }}
-        >
-          <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 10 }}>OWASP LLM Top 10</p>
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.26 }}>
+          <p className="type-eyebrow" style={{ color: "var(--color-smoke)", marginBottom: 10 }}>OWASP LLM Top 10 — violations</p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-            {owaspEntries.map(([key, val]) => (
-              <div
-                key={key}
-                style={{
-                  padding: "7px 13px",
-                  border: "1px solid rgba(128,82,255,0.25)",
-                  borderRadius: 10,
-                  display: "flex",
-                  gap: 8,
-                  alignItems: "center",
-                }}
-              >
-                <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-plum-voltage)", letterSpacing: "0.05em" }}>
-                  {key}
+            {owaspEntries.map(([key, count]) => (
+              <div key={key} style={{ padding: "7px 13px", border: "1px solid rgba(128,82,255,0.25)", borderRadius: 10, display: "flex", gap: 8, alignItems: "center" }}>
+                <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-plum-voltage)", letterSpacing: "0.05em" }}>{key}</span>
+                <span className="tabular" style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)" }}>
+                  {pluralize(Number(count), "violation")}
                 </span>
-                {typeof val === "number" && (
-                  <span className="tabular" style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--color-smoke)" }}>
-                    {formatPct(val)}
-                  </span>
-                )}
               </div>
             ))}
           </div>
